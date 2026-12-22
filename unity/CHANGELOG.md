@@ -20,3 +20,9 @@ Added (60-second slice only):
 - GATES.md checklist mapped to evidence or UNTESTED
 
 Not included on purpose: floors, shop, blessings, hub, leaderboard, controller, sprite art.
+
+## v0.1.0-unity-slice build — 2026-12-23
+- Real Unity 6000.7.1f1 Windows Mono build succeeded (103,592,961 bytes, 0 errors)
+- Fixed URP default renderer missing: AutoSetup creates/assigns ArenaRendererData
+- QA screenshot hook: -arenaScreenshot <path.ppm> / F12 (PPM, camera render only)
+- Screenshot proof on Clint VM failed (Null GfxDevice); GT 440 FPS still UNTESTED

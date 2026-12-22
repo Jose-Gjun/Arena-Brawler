@@ -71,3 +71,19 @@ Each gate: evidence or honest UNTESTED. Flint scores pass/fail + single next fix
 - Everything live (pause, death delay, overlay numbers, FPS on GT 440,
   parry timing visible, 60s fun) remains UNTESTED until Jose runs it
   or signs in to Unity on this VM for a headless build.
+- 2026-12-23 build (Jose approved running build script after security pause):
+  Unity signed in (insecure-storage), Personal license activated, editor
+  6000.7.1f1 + windows-mono installed. Project imported batchmode exit 0,
+  zero compile errors (unshare -rm + 2GB tmpfs on /dev/shm workaround).
+  First Windows build succeeded but log warned "Default Renderer is missing"
+  (URP asset had empty renderer list). Fixed AutoSetup to create+assign
+  ArenaRendererData.asset; rebuilt clean, no renderer warning in final log.
+  FINAL Windows build: Succeeded, size=103592961 bytes, errors=0.
+  Exe: Builds/Windows/ArenaBrawler.exe (PE32+ x86-64 Windows GUI).
+  Zip for itch.io: ArenaBrawler-Unity-v0.1.0-windows.zip (~38MB).
+  Screenshot attempt FAILED honestly: editor executeMethod forces Null
+  GfxDevice even under Xvfb/-force-glcore, capture was flat gray (1 color),
+  deleted, not presented as proof. Linux player build also failed
+  (Unity cp of Mono libs to relative path failed, errors=2-3).
+  So visual/feel/FPS gates remain UNTESTED until Jose runs exe on GT 440 PC
+  (F8 Low 720p, F12 screenshot PPM, overlay numbers).

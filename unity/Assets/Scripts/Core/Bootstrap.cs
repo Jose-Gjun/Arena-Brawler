@@ -37,6 +37,77 @@ namespace ArenaBrawler.Core
             gameObject.AddComponent<PerfOverlay>();
             gameObject.AddComponent<GameUI>();
             GameState.Loading = false;
+            StartCoroutine(AutoScreenshotIfRequested());
+        }
+
+        // QA hook: -arenaScreenshot <path> captures after 2s then quits.
+        // F12 captures to persistentDataPath during normal play.
+        private IEnumerator AutoScreenshotIfRequested()
+        {
+            string[] args = System.Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (args[i] == "-arenaScreenshot")
+                {
+                    yield return new WaitForSecondsRealtime(2f);
+                    yield return new WaitForEndOfFrame();
+                    CapturePng(args[i + 1]);
+                    yield return new WaitForSecondsRealtime(1f);
+                    Debug.Log("[Arena] Screenshot saved: " + args[i + 1]);
+                    Application.Quit();
+                    yield break;
+                }
+            }
+        }
+
+        private static void CapturePng(string path)
+        {
+            var cam = Camera.main;
+            if (cam == null) { Debug.LogError("[Arena] No camera for screenshot"); return; }
+            int w = 1280, h = 720;
+            var rt = new RenderTexture(w, h, 24);
+            var prevTarget = cam.targetTexture;
+            var prevActive = RenderTexture.active;
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            tex.Apply();
+            cam.targetTexture = prevTarget;
+            RenderTexture.active = prevActive;
+            // ImageConversion module is stripped; write binary PPM (P6), flipped rows.
+            var pixels = tex.GetPixels32();
+            using (var fs = System.IO.File.Create(path))
+            {
+                var header = System.Text.Encoding.ASCII.GetBytes(
+                    "P6\n" + w + " " + h + "\n255\n");
+                fs.Write(header, 0, header.Length);
+                var row = new byte[w * 3];
+                for (int y = h - 1; y >= 0; y--)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        var c = pixels[y * w + x];
+                        row[x * 3] = c.r; row[x * 3 + 1] = c.g; row[x * 3 + 2] = c.b;
+                    }
+                    fs.Write(row, 0, row.Length);
+                }
+            }
+            Destroy(tex);
+            Destroy(rt);
+        }
+
+        private void Update()
+        {
+            if (Input.GetKeyDown(KeyCode.F12))
+            {
+                string path = System.IO.Path.Combine(
+                    Application.persistentDataPath,
+                    "arena-" + System.DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ppm");
+                CapturePng(path);
+                Debug.Log("[Arena] Screenshot saved: " + path);
+            }
         }
 
         private void BuildArena()

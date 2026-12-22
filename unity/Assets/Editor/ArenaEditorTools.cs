@@ -2,6 +2,7 @@ using System.IO;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -38,6 +39,31 @@ namespace ArenaBrawler.EditorTools
                 AssetDatabase.SaveAssets();
                 Debug.Log("[Arena] Created URP asset at " + assetPath);
             }
+            // UniversalRenderPipelineAsset.Create() leaves renderer list empty
+            // (log: "Default Renderer is missing") — create + assign renderer data.
+            const string rendererPath = dir + "/ArenaRendererData.asset";
+            var renderer = AssetDatabase.LoadAssetAtPath<UniversalRendererData>(rendererPath);
+            if (renderer == null)
+            {
+                renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
+                renderer.name = "ArenaRendererData";
+                AssetDatabase.CreateAsset(renderer, rendererPath);
+                AssetDatabase.SaveAssets();
+                Debug.Log("[Arena] Created renderer data at " + rendererPath);
+            }
+            var so = new SerializedObject(asset);
+            var list = so.FindProperty("m_RendererDataList");
+            if (list != null && (list.arraySize == 0 ||
+                list.GetArrayElementAtIndex(0).objectReferenceValue == null))
+            {
+                list.arraySize = 1;
+                list.GetArrayElementAtIndex(0).objectReferenceValue = renderer;
+                so.FindProperty("m_DefaultRendererIndex").intValue = 0;
+                so.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(asset);
+                AssetDatabase.SaveAssets();
+                Debug.Log("[Arena] Renderer data assigned to URP asset.");
+            }
             if (GraphicsSettings.defaultRenderPipeline != asset)
             {
                 GraphicsSettings.defaultRenderPipeline = asset;
@@ -51,7 +77,7 @@ namespace ArenaBrawler.EditorTools
         public static void BuildWindows()
         {
             EnsureUrp();
-            string outDir = Path.Combine(Directory.GetCurrentDirectory(), "Builds/Windows");
+            string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Builds/Windows"));
             Directory.CreateDirectory(outDir);
             var options = new BuildPlayerOptions
             {
@@ -75,5 +101,77 @@ namespace ArenaBrawler.EditorTools
         {
             BuildWindows();
         }
+
+        // QA only: Linux player for Xvfb screenshot verification on Clint VM.
+        public static void BuildLinuxBatch()
+        {
+            EnsureUrp();
+            string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Builds/Linux"));
+            Directory.CreateDirectory(outDir);
+            var options = new BuildPlayerOptions
+            {
+                scenes = new[] { "Assets/Scenes/ArenaSlice.unity" },
+                locationPathName = Path.Combine(outDir, "ArenaBrawler"),
+                target = BuildTarget.StandaloneLinux64,
+                options = BuildOptions.None,
+            };
+            BuildReport report = BuildPipeline.BuildPlayer(options);
+            Debug.Log("[Arena] Linux build: " + report.summary.result +
+                " size=" + report.summary.totalSize +
+                " errors=" + report.summary.totalErrors);
+            if (report.summary.result != BuildResult.Succeeded)
+                throw new System.Exception("Linux build failed: " + report.summary.result);
+        }
+        // QA screenshot: enter play mode, wait frames, render camera to PPM.
+        private static int _shotFrames;
+        public static void ScreenshotBatch()
+        {
+            EnsureUrp();
+            EditorSceneManager.OpenScene("Assets/Scenes/ArenaSlice.unity");
+            _shotFrames = 0;
+            EditorApplication.update += ShotUpdate;
+            EditorApplication.EnterPlaymode();
+        }
+        private static void ShotUpdate()
+        {
+            if (!EditorApplication.isPlaying) return;
+            _shotFrames++;
+            if (_shotFrames < 240) return;
+            EditorApplication.update -= ShotUpdate;
+            string path = "/tmp/arena-unity-screenshot.ppm";
+            var cam = Camera.main;
+            if (cam == null) { Debug.LogError("[Arena] Screenshot: no camera"); EditorApplication.Exit(2); return; }
+            int w = 1280, h = 720;
+            var rt = new RenderTexture(w, h, 24);
+            var prevTarget = cam.targetTexture;
+            var prevActive = RenderTexture.active;
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            tex.Apply();
+            cam.targetTexture = prevTarget;
+            RenderTexture.active = prevActive;
+            var pixels = tex.GetPixels32();
+            using (var fs = File.Create(path))
+            {
+                var header = System.Text.Encoding.ASCII.GetBytes("P6\n" + w + " " + h + "\n255\n");
+                fs.Write(header, 0, header.Length);
+                var row = new byte[w * 3];
+                for (int y = h - 1; y >= 0; y--)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        var c = pixels[y * w + x];
+                        row[x * 3] = c.r; row[x * 3 + 1] = c.g; row[x * 3 + 2] = c.b;
+                    }
+                    fs.Write(row, 0, row.Length);
+                }
+            }
+            Debug.Log("[Arena] Screenshot saved: " + path);
+            EditorApplication.Exit(0);
+        }
+
     }
 }
