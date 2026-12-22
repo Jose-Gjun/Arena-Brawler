@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler - Godot 4 port, ALPHA v0.8-godot: perf + flow + fair hits.
+## Arena Brawler - Godot 4 port, ALPHA v0.8.1-godot: death overlay/input, EX tap, boss HP chunk.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.8-godot"
+const VERSION := "ALPHA v0.8.1-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -25,7 +25,7 @@ const TUNE := {
 	"thorn_spike_tele": 0.78, "thorn_spike_active": 0.42, "thorn_spike_damage": 18.0,
 	"thorn_lance_damage": 22.0, "thorn_shard_damage": 14.0, "thorn_scream_damage": 16.0,
 	"thorn_phase2_at": 0.45, "input_buffer": 0.12, "hurt_invuln": 0.8,
-	"death_click_delay": 0.8, "particle_cap": 220,
+	"death_click_delay": 1.4, "shift_tap_window": 0.25, "particle_cap": 220,
 }
 const ENEMY_TYPES := {
 	"warrior": {"hp": 42.0, "speed": 150.0, "radius": 20.0, "damage": 12.0, "range": 58.0, "color": Color(0.85, 0.35, 0.3)},
@@ -105,6 +105,8 @@ var shot_dir := ""
 var buffer_action := "" # input buffer: click during dash/cooldown/Q is not eaten
 var buffer_t := 0.0
 var dead_t := 0.0 # death click-through guard
+var shift_tap_t := 0.0 # brief Shift tap still counts as EX modifier
+var overlay: Node2D # top layer: death recap + boss HP bar over all world FX
 var phase2_adds_spawned := false
 # perf overlay + quality A/B toggles (F6 glow, F7 lights, F8 particles)
 var perf_fps := 60.0
@@ -128,6 +130,10 @@ func _ready() -> void:
 	add_child(fx)
 	fx.setup()
 	fx.apply_quality(glow_on, lights_on, particle_level)
+	overlay = preload("res://scripts/overlay.gd").new()
+	overlay.z_index = 50 # above lava shader (1), embers (6), GPU bursts (30)
+	overlay.game = self
+	add_child(overlay)
 	_make_sounds()
 	_load_scores()
 	reset_player()
@@ -298,6 +304,7 @@ func spawn_enemy(kind: String, pos: Vector2) -> void:
 		"slow_t": 0.0, "lava_t": 0.0, "walk": rng.randf() * 6.0, "dead": false,
 		"fade": 1.0, "strafe_dir": 1.0 if rng.randf() > 0.5 else -1.0,
 		"stagger_t": 0.0, "spiral_t": 0.0, "gather_off": Vector2.ZERO,
+		"ghost_hp": base.hp * scale_hp, "hp_flash_t": 0.0,
 		"phase": 1, "move_idx": 0, "move_cd": 1.4, "attack_kind": "", "lock_dir": Vector2.LEFT, "hit_done": false,
 	})
 
@@ -316,6 +323,12 @@ func toggle_pause() -> void:
 		state = "play"
 
 func _input(event: InputEvent) -> void:
+	# Shift tap tolerance: releasing Shift opens a short EX window, so a quick
+	# Shift tap + move still fires EX (full-Tempest rule unchanged).
+	if event is InputEventKey and not event.echo:
+		var scode: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+		if scode == KEY_SHIFT and not event.pressed:
+			shift_tap_t = TUNE.shift_tap_window
 	# Esc/P handled here, not _unhandled_input: on web the embed ate it before.
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
@@ -344,20 +357,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif state == "shop":
 			shop_click(event.position)
 		elif state == "dead":
-			if dead_t < TUNE.death_click_delay:
-				pass # no click-through restart
-			elif test_mode:
-				back_to_title("Boss test over - no score saved.")
-			else:
-				start_run()
+			death_confirm() # guarded: no click-through restart
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ENTER, KEY_KP_ENTER:
-				if state == "dead" and dead_t < TUNE.death_click_delay:
-					pass
-				elif state == "dead" and test_mode:
-					back_to_title("Boss test over - no score saved.")
-				elif state == "title" or state == "dead":
+				if state == "dead":
+					death_confirm() # Enter covered by same delay as click
+				elif state == "title":
 					start_run()
 			KEY_F6:
 				glow_on = not glow_on
@@ -382,7 +388,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					if shift_held(): try_ex("parry")
 					else: try_parry()
 			KEY_SPACE:
-				if state == "play":
+				if state == "dead":
+					death_confirm()
+				elif state == "play":
 					try_dash()
 			KEY_Q:
 				if state == "play":
@@ -412,6 +420,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_5:
 				if state == "shop":
 					leave_shop()
+
+func death_input_ready() -> bool:
+	return state == "dead" and dead_t >= TUNE.death_click_delay
+
+func death_confirm() -> void:
+	# One deliberate input AFTER the delay. Early click/Enter/Space is ignored,
+	# never buffered into a restart. Test deaths return to title, no score.
+	if not death_input_ready():
+		return
+	if test_mode:
+		back_to_title("Boss test over - no score saved.")
+	else:
+		start_run()
 
 func copy_feedback() -> void:
 	var text := "Arena Brawler %s%s feedback: floor %d, kills %d, time %ds. Fun/Meh/Boring: " % [VERSION, " BOSS TEST" if test_mode else "", floor_num, kills, int(run_time)]
@@ -614,12 +635,13 @@ func try_r() -> void:
 			damage_enemy(e, TUNE.r_damage + damage_bonus, (e.pos - player.pos).normalized() * 560.0)
 
 func shift_held() -> bool:
-	return Input.is_key_pressed(KEY_SHIFT)
+	return Input.is_key_pressed(KEY_SHIFT) or shift_tap_t > 0.0
 
 func ex_ready() -> bool:
 	return player.tempest >= TUNE.ex_cost and player.ex_cd <= 0.0
 
 func try_ex(kind: String) -> bool:
+	shift_tap_t = 0.0 # tap window consumed by the attempt
 	if not ex_ready():
 		player.meter_shake = 0.35
 		play_sound("deny")
@@ -673,6 +695,9 @@ func input_dir() -> Vector2:
 func damage_enemy(e: Dictionary, dmg: float, kb: Vector2) -> void:
 	if e.dead:
 		return
+	if e.kind in ["brute", "thorn"]:
+		e.ghost_hp = maxf(e.get("ghost_hp", e.hp), e.hp) # chunk shown on boss bar
+		e.hp_flash_t = 0.35
 	e.hp -= dmg
 	e.flash = 0.12
 	e.vel += kb
@@ -766,6 +791,14 @@ func _process(delta: float) -> void:
 	perf_last_usec = now_usec
 	if state == "dead":
 		dead_t += delta
+	shift_tap_t = maxf(0.0, shift_tap_t - delta)
+	for e in enemies:
+		if e.get("hp_flash_t", 0.0) > 0.0:
+			e.hp_flash_t = maxf(0.0, e.hp_flash_t - delta)
+		elif e.get("ghost_hp", e.hp) > e.hp:
+			e.ghost_hp = maxf(e.hp, e.ghost_hp - e.max_hp * 0.55 * delta)
+	if overlay:
+		overlay.queue_redraw()
 	time_global += delta
 	boss_banner_t = maxf(0.0, boss_banner_t - delta)
 	fade_t = maxf(0.0, fade_t - delta)
@@ -1758,7 +1791,6 @@ func _draw() -> void:
 		"pause": draw_pause()
 		"blessing": draw_blessing()
 		"shop": draw_shop()
-		"dead": draw_dead()
 
 
 func _draw_boss_hazards() -> void:
@@ -2169,18 +2201,6 @@ func draw_hud() -> void:
 	for i in range(TUNE.rooms_per_floor):
 		var c := Color(0.4, 0.95, 0.6) if i + 1 < room_num else (Color(1, 0.85, 0.3) if i + 1 == room_num else Color(0.3, 0.33, 0.4))
 		draw_rect(Rect2(962 + i * 44, 86, 36, 22), c)
-	# boss HP bar
-	for e in enemies:
-		if e.kind in ["brute", "thorn"] and not e.dead and state == "play":
-			var bname := "VESPER THORN" + (" - ENRAGED" if e.kind == "thorn" and e.phase == 2 else "") if e.kind == "thorn" else "BRUTE KING"
-			var bcol := Color(0.52, 0.30, 0.82) if e.kind == "thorn" else Color(1.15, 0.42, 0.16)
-			draw_rect(Rect2(390, 86, 500, 26), Color(0, 0, 0, 0.65))
-			draw_rect(Rect2(393, 89, 494 * clampf(e.hp / e.max_hp, 0, 1), 20), bcol)
-			if e.kind == "thorn":
-				var px := 393.0 + 494.0 * TUNE.thorn_phase2_at
-				draw_line(Vector2(px, 86), Vector2(px, 112), Color.WHITE, 3)
-			draw_rect(Rect2(390, 86, 500, 26), boss_color, false, 2.5)
-			draw_string(font, Vector2(390, 80), bname, HORIZONTAL_ALIGNMENT_CENTER, 500, 20, boss_color)
 	# cooldown pips
 	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q vacuum", player.q_cd], ["RMB cleave", player.cleave_cd]]
 	for i in range(cds.size()):
@@ -2210,7 +2230,7 @@ func draw_title() -> void:
 	draw_fighter(Vector2(W / 2, 330), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
 	center_text("WASD move | Mouse aim | Click combo", 440, 26, Color.WHITE)
 	center_text("E parry | SPACE dash | Q vacuum | RMB cleave | R Tempest", 472, 26, Color(0.8, 0.87, 1))
-	center_text("SHIFT + move = EX super (full Tempest only!)", 504, 24, Color(1, 0.85, 0.35))
+	center_text("SHIFT (hold or tap) + Click/E/Q/R = EX super (full Tempest only!)", 504, 24, Color(1, 0.85, 0.35))
 	if title_note != "":
 		center_text(title_note, 536, 22, Color(0.55, 1, 0.65))
 	var labels := [["START RUN", "ENTER", Color(0.18, 0.55, 0.30)], ["BOSS TEST: VESPER", "B | floor 10 | no score", Color(0.45, 0.22, 0.62)], ["BOSS TEST: BRUTE", "G | floor 5 | no score", Color(0.62, 0.34, 0.10)]]
@@ -2223,7 +2243,7 @@ func draw_title() -> void:
 		draw_string(font, Vector2(r.position.x, r.position.y + 34), labels[i][0], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 25, Color.WHITE)
 		draw_string(font, Vector2(r.position.x, r.position.y + 60), labels[i][1], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, Color(1, 0.92, 0.7))
 	center_text("Boss test: full HP + full Tempest + FIRE blessing", 662, 20, Color(0.75, 0.82, 0.95))
-	center_text("Laggy? F6 glow | F7 lights | F8 particles", 692, 19, Color(0.55, 0.95, 0.8))
+	center_text("Click game to focus keys | Laggy? F6 glow F7 lights F8 particles", 692, 18, Color(0.55, 0.95, 0.8))
 
 func draw_pause() -> void:
 	panel()
@@ -2232,7 +2252,7 @@ func draw_pause() -> void:
 	center_text("In progress: Godot art + sound polish", 300, 24, Color(1, 0.9, 0.6))
 	center_text("Not done: hub, online leaderboard, controller", 340, 24, Color(1, 0.65, 0.6))
 	center_text("Sound: %s | Volume %d%%  (M mute, +/- volume)" % ["OFF" if muted else "ON", int(volume * 100)], 420, 24, Color.WHITE)
-	center_text("F = copy feedback | ESC/P = resume", 460, 24, Color(0.8, 0.87, 1))
+	center_text("F = copy feedback | ESC/P = resume | Click game to focus keys", 460, 23, Color(0.8, 0.87, 1))
 	center_text("Quality A/B: F6 glow %s | F7 lights %s | F8 particles %s" % ["ON" if glow_on else "OFF", "ON" if lights_on else "OFF", ["OFF", "LOW", "HIGH"][particle_level]], 500, 22, Color(0.55, 0.95, 0.8))
 
 func draw_blessing() -> void:
@@ -2269,11 +2289,46 @@ func draw_shop() -> void:
 	draw_rect(Rect2(540, 560, 200, 54), Color(0.15, 0.5, 0.3))
 	draw_string(font, Vector2(540, 596), "5  NEXT FLOOR", HORIZONTAL_ALIGNMENT_CENTER, 200, 24, Color.WHITE)
 
-func draw_dead() -> void:
-	panel()
-	center_text("YOU DIED", 190, 72, Color(0.98, 0.4, 0.35))
-	center_text("Killed by: %s" % killer, 262, 28, Color.WHITE)
-	center_text("Floor %d | Kills %d | Time %ds" % [floor_num, kills, int(run_time)], 308, 26, Color(0.85, 0.9, 1))
+func draw_overlay(ci: CanvasItem) -> void:
+	# Top layer (z 50): death recap + boss HP bar always over lava/particles.
+	if state == "dead":
+		draw_dead_on(ci)
+	elif state in ["play", "pause"]:
+		draw_boss_bar(ci)
+
+func _ci_center(ci: CanvasItem, t: String, y: float, size: int, color: Color) -> void:
+	ci.draw_string(font, Vector2(0, y), t, HORIZONTAL_ALIGNMENT_CENTER, W, size, color)
+
+func draw_boss_bar(ci: CanvasItem) -> void:
+	for e in enemies:
+		if e.kind in ["brute", "thorn"] and not e.dead:
+			var bname := "VESPER THORN" + (" - ENRAGED" if e.kind == "thorn" and e.phase == 2 else "") if e.kind == "thorn" else "BRUTE KING"
+			var bcol := Color(0.62, 0.36, 0.95) if e.kind == "thorn" else Color(1.15, 0.42, 0.16)
+			var flash: float = clampf(e.get("hp_flash_t", 0.0) / 0.35, 0.0, 1.0)
+			ci.draw_rect(Rect2(386, 82, 508, 34), Color(0.02, 0.02, 0.05, 0.88))
+			ci.draw_rect(Rect2(390, 86, 500, 26), Color(0, 0, 0, 0.75))
+			# ghost chunk: pale segment = HP just lost, drains after the hit
+			var ghost_w := 494.0 * clampf(e.get("ghost_hp", e.hp) / e.max_hp, 0, 1)
+			var hp_w := 494.0 * clampf(e.hp / e.max_hp, 0, 1)
+			if ghost_w > hp_w:
+				ci.draw_rect(Rect2(393 + hp_w, 89, ghost_w - hp_w, 20), Color(1.3, 1.05, 0.45, 0.95))
+			ci.draw_rect(Rect2(393, 89, hp_w, 20), bcol.lightened(flash * 0.55))
+			if e.kind == "thorn":
+				var px := 393.0 + 494.0 * TUNE.thorn_phase2_at
+				ci.draw_line(Vector2(px, 84), Vector2(px, 114), Color.WHITE, 3)
+			ci.draw_rect(Rect2(390, 86, 500, 26), Color(1.3, 1.1, 0.5) if flash > 0.0 else boss_color, false, 3.5 if flash > 0.0 else 2.5)
+			ci.draw_string(font, Vector2(390, 80), bname, HORIZONTAL_ALIGNMENT_CENTER, 500, 20, boss_color)
+			ci.draw_string(font, Vector2(391, 107), "%d / %d" % [maxi(0, int(ceil(e.hp))), int(e.max_hp)], HORIZONTAL_ALIGNMENT_CENTER, 500, 17, Color(0, 0, 0, 0.9))
+			ci.draw_string(font, Vector2(390, 106), "%d / %d" % [maxi(0, int(ceil(e.hp))), int(e.max_hp)], HORIZONTAL_ALIGNMENT_CENTER, 500, 17, Color.WHITE)
+
+func draw_dead_on(ci: CanvasItem) -> void:
+	ci.draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.02, 0.02, 0.05, 0.80))
+	# opaque card: lava/FX can glow at the edges, never over the words
+	ci.draw_rect(Rect2(290, 120, 700, 590), Color(0.03, 0.03, 0.07, 0.96))
+	ci.draw_rect(Rect2(290, 120, 700, 590), Color(0.98, 0.4, 0.35, 0.85), false, 3)
+	_ci_center(ci, "YOU DIED", 200, 72, Color(0.98, 0.4, 0.35))
+	_ci_center(ci, "Killed by: %s" % killer, 268, 28, Color.WHITE)
+	_ci_center(ci, "Floor %d | Kills %d | Time %ds" % [floor_num, kills, int(run_time)], 312, 26, Color(0.85, 0.9, 1))
 	var tip := "Tip: parry magic, dash through danger."
 	if killer == "lava":
 		tip = "Tip: dash across lava - no burn mid-dash."
@@ -2281,14 +2336,14 @@ func draw_dead() -> void:
 		tip = "Tip: bait the Brute swing, then punish."
 	elif killer == "Vesper Thorn":
 		tip = "Tip: move off the cracks. Parry her bone shards back!"
-	center_text(tip, 352, 24, Color(1, 0.9, 0.6))
-	center_text("BEST RUNS", 430, 26, Color(1, 0.85, 0.35))
+	_ci_center(ci, tip, 354, 24, Color(1, 0.9, 0.6))
+	_ci_center(ci, "BEST RUNS", 430, 26, Color(1, 0.85, 0.35))
 	for i in range(mini(scores.size(), 5)):
-		center_text("%d. Floor %d | %d kills | %ds" % [i + 1, scores[i].floor, scores[i].kills, scores[i].time], 468 + i * 32, 22, Color.WHITE)
-	if dead_t < TUNE.death_click_delay:
-		center_text("...", 668, 26, Color(0.6, 0.65, 0.75))
+		_ci_center(ci, "%d. Floor %d | %d kills | %ds" % [i + 1, scores[i].floor, scores[i].kills, scores[i].time], 468 + i * 32, 22, Color.WHITE)
+	if not death_input_ready():
+		_ci_center(ci, "...", 668, 26, Color(0.6, 0.65, 0.75))
 	else:
-		center_text("BOSS TEST - no score saved | Click / ENTER back to title" if test_mode else "Click / ENTER retry | F copy feedback", 668, 26, Color(0.55, 1, 0.65))
+		_ci_center(ci, "BOSS TEST - no score saved | Click / ENTER back to title" if test_mode else "Click / ENTER retry | F copy feedback", 668, 26, Color(0.55, 1, 0.65))
 
 # ---------- smoke tests: godot --headless -- --smoke ----------
 func run_smoke_tests() -> void:
@@ -2388,7 +2443,7 @@ func run_smoke_tests() -> void:
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
 	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
-	check.call("boss test version", VERSION == "ALPHA v0.8-godot")
+	check.call("boss test version", VERSION == "ALPHA v0.8.1-godot")
 	# --- Q vacuum vs dash ghosts vs E shield vs RMB cleave: three+ silhouettes ---
 	floor_num = 1
 	room_num = 1
@@ -2604,6 +2659,61 @@ func run_smoke_tests() -> void:
 	room_num = 1
 	gen_room()
 	check.call("floor 1 room 1 learnable count + damage", enemies.size() == 3 and enemies[0].damage < 12.0)
+# --- v0.8.1: boss HP chunk, death input guard, Shift tap EX, overlay z ---
+	start_boss_test("thorn")
+	var boss_e: Dictionary = enemies[0]
+	boss_e.pos = player.pos + Vector2(70, 0)
+	boss_e.vel = Vector2.ZERO
+	aim_override = Vector2.RIGHT
+	player.aim = Vector2.RIGHT
+	player.combo = 0
+	var boss_hp0: float = boss_e.hp
+	for i in range(4):
+		player.attack_cd = 0.0
+		player.dash_t = 0.0
+		player.q_t = 0.0
+		player.cleave_t = 0.0
+		boss_e.pos = player.pos + Vector2(70, 0)
+		boss_e.vel = Vector2.ZERO
+		try_attack()
+	check.call("boss HP drops visibly after combo", boss_e.hp <= boss_hp0 - 50.0 and boss_e.ghost_hp > boss_e.hp and boss_e.hp_flash_t > 0.0)
+	check.call("overlay layer above world FX", overlay != null and overlay.z_index > 30)
+	# Shift tap window counts as EX modifier, full-Tempest rule unchanged
+	player.tempest = 99.0
+	player.ex_cd = 0.0
+	shift_tap_t = TUNE.shift_tap_window
+	check.call("shift tap window active", shift_held())
+	check.call("shift tap EX still blocked at 99%", not try_ex("click") and player.tempest == 99.0 and shift_tap_t == 0.0)
+	player.tempest = 100.0
+	shift_tap_t = TUNE.shift_tap_window
+	boss_e.pos = player.pos + Vector2(70, 0)
+	check.call("shift tap EX fires at full Tempest", shift_held() and try_ex("click") and player.tempest == 0.0)
+	# death input: early Enter/click ignored, deliberate input after delay only
+	var scores1 := scores.size()
+	player.hp = 1.0
+	player.dash_t = 0.0
+	player.hurt_invuln_t = 0.0
+	damage_player(50.0, "Vesper Thorn")
+	var enter_ev := InputEventKey.new()
+	enter_ev.keycode = KEY_ENTER
+	enter_ev.pressed = true
+	_unhandled_input(enter_ev)
+	death_confirm()
+	check.call("test death early Enter ignored, no score", state == "dead" and scores.size() == scores1)
+	dead_t = TUNE.death_click_delay + 0.1
+	_unhandled_input(enter_ev)
+	check.call("test death deliberate Enter to title, no score", state == "title" and scores.size() == scores1)
+	start_run()
+	player.hp = 1.0
+	player.dash_t = 0.0
+	player.hurt_invuln_t = 0.0
+	damage_player(50.0, "warrior")
+	var scores2 := scores.size()
+	_unhandled_input(enter_ev)
+	check.call("normal death early Enter no chain restart", state == "dead")
+	dead_t = TUNE.death_click_delay + 0.1
+	_unhandled_input(enter_ev)
+	check.call("normal death deliberate Enter retries, no extra score", state == "play" and floor_num == 1 and scores.size() == scores2)
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
 
 
@@ -2871,5 +2981,43 @@ func _run_screenshots() -> void:
 			en.pos = Vector2(980, 500)
 	await get_tree().create_timer(0.42).timeout
 	await _snap("boss-test.png")
+# boss HP bar chunked after combo hits
+	boss_banner_t = 0.0
+	projectiles.clear()
+	particles.clear()
+	bone_spikes.clear()
+	scream_rings.clear()
+	start_boss_test("thorn")
+	fade_t = 0.0
+	crates = crates.slice(0, 2)
+	lava_rects = [Rect2(190, 520, 170, 76)]
+	player.pos = Vector2(700, 400)
+	player.aim = Vector2.RIGHT
+	for en in enemies:
+		if en.kind == "thorn":
+			en.pos = Vector2(790, 400)
+			en.state = "chase"
+			en.move_cd = 99.0
+			en.hp = en.max_hp * 0.68
+			en.ghost_hp = en.max_hp * 0.84
+			en.hp_flash_t = 0.35
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.08).timeout
+	await _snap("boss-hp-chunk.png")
+	# death overlay over lava: words readable, lava only at edges
+	test_mode = false
+	floor_num = 10
+	kills = 23
+	run_time = 412.0
+	killer = "Vesper Thorn"
+	lava_rects = [Rect2(240, 300, 800, 260)]
+	scores = [{"floor": 10, "kills": 23, "time": 412}, {"floor": 7, "kills": 15, "time": 300}]
+	state = "dead"
+	dead_t = TUNE.death_click_delay + 0.5
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.25).timeout
+	await _snap("death-lava.png")
 	print("SHOTS DONE")
 	get_tree().quit()
