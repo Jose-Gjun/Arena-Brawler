@@ -1,4 +1,4 @@
-# Arena Brawler — Godot 4 port (ALPHA v0.7-godot — BOSS TEST title buttons)
+# Arena Brawler - Godot 4 port (ALPHA v0.8-godot - perf + flow + fair hits)
 
 Top-down action roguelite, PC-first. Web version stays live at
 https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
@@ -17,6 +17,9 @@ https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
 - R Tempest spin when meter is full, ESC pause, M mute, +/- volume
 - SHIFT + Click/E/Q/R/RMB = EX super move: FULL Tempest only, spends whole meter, 12s cooldown
 - F in pause/death copies feedback text
+- Perf overlay always on (FPS + worst frame ms). Quality A/B: F6 glow, F7 lights, F8 particles (off/low/high). Web default: glow OFF, particles LOW
+- Input buffer 120ms (clicks during dash/cooldown/Q are not eaten), dash cancels swing recovery / cleave wind-up
+- Fair hits: 0.8s post-hit invulnerability (blink), boss test has no adds until Vesper phase 2, death click delay 0.8s, ESC/P pause
 - Title BOSS TEST buttons: VESPER (B, floor 10) / BRUTE (G, floor 5) — full HP + full Tempest + FIRE blessing, no score saved
 
 ## Export Windows .exe
@@ -33,7 +36,7 @@ Done: core combat, dungeon rooms, lava, crates/chest/key, blessings,
 rest-stop shop, Brute King (floor 5/15) + Vesper Thorn (floor 10/20, original bone-lance dancer: bone-spike eruptions, parryable bone shards, lance thrust, phase-2 scream ring), synthesized layered sound, death recap, local scores.
 v0.4 visuals: isometric diamond dungeon, walls/pillars/torches, real 2D lights +
 bloom, animated lava shader, GPU particles, articulated fighters, boss banner/HP bar.
-Screenshot proof in `screenshots/` (title/boss-test/fight/ex/boss-or-shop/shop/q-vortex/dash-ghost/e-parry/rmb-cleave/thorn-intro/thorn-spikes/thorn-erupt/thorn-phase2).
+Screenshot proof in `screenshots/` (title/boss-test/fight/ex/boss-or-shop/shop/q-vortex/dash-ghost/e-parry/rmb-cleave/thorn-intro/thorn-spikes/thorn-erupt/thorn-phase2). v0.8: perf overlay + bright telegraphs + no-adds boss test.
 Regenerate: `godot --path . --resolution 1280x720 -- --shots=/abs/dir`
 Not done yet: hub upgrades, Storm Warden, online leaderboard, controller,
 more EX polish.

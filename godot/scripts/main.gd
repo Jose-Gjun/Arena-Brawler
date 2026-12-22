@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler — Godot 4 port, ALPHA v0.7-godot: BOSS TEST title buttons.
+## Arena Brawler - Godot 4 port, ALPHA v0.8-godot: perf + flow + fair hits.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.7-godot"
+const VERSION := "ALPHA v0.8-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -24,7 +24,8 @@ const TUNE := {
 	"ex_q_range": 460.0, "ex_q_stun": 1.6, "ex_r_damage": 55.0, "ex_r_range": 260.0,
 	"thorn_spike_tele": 0.78, "thorn_spike_active": 0.42, "thorn_spike_damage": 18.0,
 	"thorn_lance_damage": 22.0, "thorn_shard_damage": 14.0, "thorn_scream_damage": 16.0,
-	"thorn_phase2_at": 0.45,
+	"thorn_phase2_at": 0.45, "input_buffer": 0.12, "hurt_invuln": 0.8,
+	"death_click_delay": 0.8, "particle_cap": 220,
 }
 const ENEMY_TYPES := {
 	"warrior": {"hp": 42.0, "speed": 150.0, "radius": 20.0, "damage": 12.0, "range": 58.0, "color": Color(0.85, 0.35, 0.3)},
@@ -101,14 +102,32 @@ var test_mode := false # BOSS TEST: jump to boss, no score saved
 var title_note := ""
 var boss_color := Color(1.25, 0.72, 0.3)
 var shot_dir := ""
+var buffer_action := "" # input buffer: click during dash/cooldown/Q is not eaten
+var buffer_t := 0.0
+var dead_t := 0.0 # death click-through guard
+var phase2_adds_spawned := false
+# perf overlay + quality A/B toggles (F6 glow, F7 lights, F8 particles)
+var perf_fps := 60.0
+var perf_worst_ms := 16.7
+var perf_window_ms := 0.0
+var perf_window_t := 0.0
+var perf_last_usec := 0
+var glow_on := true
+var lights_on := true
+var particle_level := 2 # 0 off, 1 low, 2 high
 var sounds := {}
 
 func _ready() -> void:
 	rng.randomize()
 	font = ThemeDB.fallback_font
+	if OS.has_feature("web"):
+		# Web default: no bloom, low particles. First load must not lag by default.
+		glow_on = false
+		particle_level = 1
 	fx = preload("res://scripts/fx.gd").new()
 	add_child(fx)
 	fx.setup()
+	fx.apply_quality(glow_on, lights_on, particle_level)
 	_make_sounds()
 	_load_scores()
 	reset_player()
@@ -128,7 +147,7 @@ func reset_player() -> void:
 		"attack_cd": 0.0, "dash_cd": 0.0, "dash_t": 0.0, "parry_cd": 0.0,
 		"parry_t": 0.0, "q_cd": 0.0, "tempest": 0.0, "hurt_flash": 0.0,
 		"lava_t": 0.0, "walk": 0.0, "swing_t": 0.0, "ex_cd": 0.0, "meter_shake": 0.0,
-		"q_t": 0.0, "dash_dir": Vector2.RIGHT, "cleave_cd": 0.0, "cleave_t": 0.0, "cleave_dir": Vector2.RIGHT,
+		"q_t": 0.0, "dash_dir": Vector2.RIGHT, "cleave_cd": 0.0, "cleave_t": 0.0, "cleave_dir": Vector2.RIGHT, "hurt_invuln_t": 0.0,
 	}
 
 func start_run() -> void:
@@ -146,7 +165,7 @@ func start_run() -> void:
 	reset_player()
 	gen_room()
 	state = "play"
-	show_message("Floor 1 — clear the room!")
+	show_message("Floor 1 - clear the room!")
 
 func title_button_rect(i: int) -> Rect2:
 	return Rect2(190 + i * 310, 548, 280, 72)
@@ -167,7 +186,7 @@ func start_boss_test(kind: String) -> void:
 	player.tempest = TUNE.tempest_max # EX testable right away
 	gen_room()
 	state = "play"
-	show_message("BOSS TEST — %s · full Tempest · no score" % boss_name)
+	show_message("BOSS TEST - %s | full Tempest | no score" % boss_name)
 
 func back_to_title(note: String) -> void:
 	test_mode = false
@@ -196,6 +215,9 @@ func gen_room() -> void:
 	scream_rings.clear()
 	door_open = false
 	has_key = false
+	phase2_adds_spawned = false
+	buffer_action = ""
+	buffer_t = 0.0
 	player.pos = Vector2(ARENA.position.x + 90, ARENA.get_center().y)
 	player.vel = Vector2.ZERO
 	var is_boss_room: bool = floor_num % 5 == 0 and room_num == TUNE.rooms_per_floor
@@ -223,12 +245,14 @@ func gen_room() -> void:
 	if is_boss_room:
 		var bk := boss_kind_for_floor(floor_num)
 		spawn_enemy(bk, Vector2(ARENA.get_center().x + 260, ARENA.get_center().y))
-		spawn_enemy("warrior", Vector2(ARENA.get_center().x + 120, ARENA.position.y + 130))
-		spawn_enemy("mage", Vector2(ARENA.get_center().x + 120, ARENA.end.y - 130))
+		# Vesper is the stage: no adds in boss test phase 1, none for her at all
+		# until phase 2. Brute keeps one add in a normal run only.
+		if bk == "brute" and not test_mode:
+			spawn_enemy("warrior", Vector2(ARENA.get_center().x + 120, ARENA.position.y + 130))
 		if bk == "thorn":
 			boss_name = "VESPER THORN"
 			boss_color = Color(0.92, 0.82, 1.25)
-			show_message("VESPER THORN — the Pale Dancer!")
+			show_message("VESPER THORN - the Pale Dancer!")
 			play_sound("bone_scream", "sting")
 		else:
 			boss_name = "BRUTE KING"
@@ -237,13 +261,16 @@ func gen_room() -> void:
 			play_sound("roar", "sting")
 		boss_banner_t = 2.4
 	else:
+		# Floor 1 is learnable: fewer, melee-first, no mage sniping room 1.
 		var count := mini(3 + floor_num + room_num, 8)
+		if floor_num == 1:
+			count = 2 + room_num # 3 / 4 / 5
 		for i in range(count):
 			var kind := "warrior"
 			var roll := rng.randf()
 			if floor_num >= 2 and roll > 0.72:
 				kind = "mage"
-			elif roll > 0.45:
+			elif roll > 0.45 and not (floor_num == 1 and room_num == 1):
 				kind = "ranger"
 			var p := Vector2(rng.randf_range(ARENA.position.x + 420, ARENA.end.x - 90),
 				rng.randf_range(ARENA.position.y + 70, ARENA.end.y - 70))
@@ -258,11 +285,16 @@ func boss_kind_for_floor(f: int) -> String:
 func spawn_enemy(kind: String, pos: Vector2) -> void:
 	var base: Dictionary = ENEMY_TYPES[kind]
 	var scale_hp := 1.0 + 0.12 * float(floor_num - 1)
+	var dmg_scale := 0.55 if floor_num == 1 else (0.75 if floor_num == 2 else 1.0)
+	var spd_scale := 0.85 if floor_num == 1 else 1.0
+	if kind in ["brute", "thorn"]:
+		dmg_scale = 1.0
+		spd_scale = 1.0
 	enemies.append({
 		"kind": kind, "pos": pos, "vel": Vector2.ZERO, "hp": base.hp * scale_hp,
-		"max_hp": base.hp * scale_hp, "radius": base.radius, "damage": base.damage,
-		"speed": base.speed, "range": base.range, "color": base.color,
-		"state": "chase", "timer": rng.randf_range(0.2, 0.9), "flash": 0.0,
+		"max_hp": base.hp * scale_hp, "radius": base.radius, "damage": base.damage * dmg_scale,
+		"speed": base.speed * spd_scale, "range": base.range, "color": base.color,
+		"state": "chase", "timer": rng.randf_range(0.7, 1.4) if floor_num == 1 else rng.randf_range(0.2, 0.9), "flash": 0.0,
 		"slow_t": 0.0, "lava_t": 0.0, "walk": rng.randf() * 6.0, "dead": false,
 		"fade": 1.0, "strafe_dir": 1.0 if rng.randf() > 0.5 else -1.0,
 		"stagger_t": 0.0, "spiral_t": 0.0, "gather_off": Vector2.ZERO,
@@ -277,6 +309,20 @@ func room_cleared() -> bool:
 
 # ---------- input ----------
 # Shift = EX super moves (Jose pick): FULL Tempest only, spends whole meter + cooldown. Rare, special.
+func toggle_pause() -> void:
+	if state == "play":
+		state = "pause"
+	elif state == "pause":
+		state = "play"
+
+func _input(event: InputEvent) -> void:
+	# Esc/P handled here, not _unhandled_input: on web the embed ate it before.
+	if event is InputEventKey and event.pressed and not event.echo:
+		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+		if code == KEY_ESCAPE or code == KEY_P:
+			toggle_pause()
+			get_viewport().set_input_as_handled()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 		if state == "play":
@@ -298,22 +344,33 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif state == "shop":
 			shop_click(event.position)
 		elif state == "dead":
-			if test_mode:
-				back_to_title("Boss test over — no score saved.")
+			if dead_t < TUNE.death_click_delay:
+				pass # no click-through restart
+			elif test_mode:
+				back_to_title("Boss test over - no score saved.")
 			else:
 				start_run()
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
-			KEY_ESCAPE, KEY_P:
-				if state == "play":
-					state = "pause"
-				elif state == "pause":
-					state = "play"
 			KEY_ENTER, KEY_KP_ENTER:
-				if state == "dead" and test_mode:
-					back_to_title("Boss test over — no score saved.")
+				if state == "dead" and dead_t < TUNE.death_click_delay:
+					pass
+				elif state == "dead" and test_mode:
+					back_to_title("Boss test over - no score saved.")
 				elif state == "title" or state == "dead":
 					start_run()
+			KEY_F6:
+				glow_on = not glow_on
+				fx.apply_quality(glow_on, lights_on, particle_level)
+				show_message("Glow %s (F6)" % ("ON" if glow_on else "OFF"))
+			KEY_F7:
+				lights_on = not lights_on
+				fx.apply_quality(glow_on, lights_on, particle_level)
+				show_message("Lights %s (F7)" % ("ON" if lights_on else "OFF"))
+			KEY_F8:
+				particle_level = (particle_level + 1) % 3
+				fx.apply_quality(glow_on, lights_on, particle_level)
+				show_message("Particles %s (F8)" % ["OFF", "LOW", "HIGH"][particle_level])
 			KEY_B:
 				if state == "title":
 					start_boss_test("thorn")
@@ -359,7 +416,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func copy_feedback() -> void:
 	var text := "Arena Brawler %s%s feedback: floor %d, kills %d, time %ds. Fun/Meh/Boring: " % [VERSION, " BOSS TEST" if test_mode else "", floor_num, kills, int(run_time)]
 	DisplayServer.clipboard_set(text)
-	show_message("Feedback copied — paste it to Jose!")
+	show_message("Feedback copied - paste it to Jose!")
 
 # ---------- combat ----------
 func aim_dir() -> Vector2:
@@ -368,9 +425,17 @@ func aim_dir() -> Vector2:
 	var d: Vector2 = get_global_mouse_position() - player.pos
 	return d.normalized() if d.length() > 4.0 else player.aim
 
-func try_attack() -> void:
-	if player.attack_cd > 0.0 or player.dash_t > 0.0 or player.q_t > 0.0:
-		return
+func can_attack() -> bool:
+	return player.attack_cd <= 0.0 and player.dash_t <= 0.0 and player.q_t <= 0.0 and player.cleave_t <= 0.0
+
+func buffer_input(action: String) -> void:
+	buffer_action = action
+	buffer_t = TUNE.input_buffer
+
+func try_attack() -> bool:
+	if not can_attack():
+		buffer_input("attack") # no eaten clicks
+		return false
 	player.aim = aim_dir()
 	player.attack_cd = TUNE.attack_cooldown
 	player.swing_t = 0.18
@@ -399,17 +464,20 @@ func try_attack() -> void:
 		shake = maxf(shake, 7.0 if step == 3 else 3.5)
 		if step == 3 and "fire" in blessings_owned:
 			explode(player.pos + player.aim * 80.0, 120.0, 18.0)
+	return true
 
-func try_cleave() -> void:
+func try_cleave() -> bool:
 	# RMB heavy cleave: slow wind-up, then one wide arc. Not spammy.
 	if player.cleave_cd > 0.0 or player.q_t > 0.0 or player.dash_t > 0.0 or player.cleave_t > 0.0:
-		return
+		buffer_input("cleave")
+		return false
 	player.cleave_cd = TUNE.cleave_cooldown
 	player.cleave_t = TUNE.cleave_windup
 	player.cleave_dir = aim_dir()
 	player.aim = player.cleave_dir
 	player.vel *= 0.25 # brief slow while winding up
 	play_sound("cleave_wind")
+	return true
 
 func _cleave_strike() -> void:
 	var dir: Vector2 = player.cleave_dir
@@ -469,9 +537,16 @@ func on_parry_success() -> void:
 			if not e.dead and e.pos.distance_to(player.pos) <= 150.0 + e.radius:
 				damage_enemy(e, 10.0, (e.pos - player.pos).normalized() * 460.0)
 
-func try_dash() -> void:
+func try_dash() -> bool:
 	if player.dash_cd > 0.0 or player.q_t > 0.0:
-		return
+		buffer_input("dash")
+		return false
+	# Dash-cancel recovery: dash out of swing recovery / cleave wind-up.
+	if player.cleave_t > 0.0:
+		player.cleave_t = 0.0
+		player.cleave_cd = minf(player.cleave_cd, 0.5)
+	player.attack_cd = 0.0
+	player.swing_t = 0.0
 	var move := input_dir()
 	player.dash_dir = move if move != Vector2.ZERO else aim_dir()
 	player.aim = player.dash_dir
@@ -482,6 +557,7 @@ func try_dash() -> void:
 	ghost_timer = 0.0
 	_spawn_ghost()
 	play_sound("dash_low") # low falling whoosh: nothing like Q's rising suck
+	return true
 
 func _spawn_ghost() -> void:
 	ghosts.append({"pos": player.pos, "aim": player.dash_dir, "walk": player.walk, "t": 0.46, "max_t": 0.46})
@@ -494,7 +570,7 @@ func start_vortex(range_: float, stagger: float) -> Array:
 	q_thumped = false
 	q_gathered.clear()
 	wind_streaks.clear()
-	for i in range(46):
+	for i in range(28):
 		wind_streaks.append({"angle": rng.randf() * TAU, "radius": rng.randf_range(90.0, range_),
 			"spin": rng.randf_range(5.5, 9.0), "shrink": rng.randf_range(430.0, 640.0)})
 	var chained: Array = []
@@ -619,7 +695,11 @@ func damage_enemy(e: Dictionary, dmg: float, kb: Vector2) -> void:
 func damage_player(dmg: float, source: String) -> void:
 	if player.dash_t > 0.0 or state != "play":
 		return # dash i-frames
+	if source != "lava" and player.hurt_invuln_t > 0.0:
+		return # fair hits: no chain-delete after one mistake
 	player.hp -= dmg
+	if source != "lava":
+		player.hurt_invuln_t = TUNE.hurt_invuln
 	player.hurt_flash = 0.25
 	dmg_dir_t = 0.7
 	var nearest := 1e9
@@ -632,6 +712,7 @@ func damage_player(dmg: float, source: String) -> void:
 	if player.hp <= 0.0:
 		player.hp = 0.0
 		killer = source
+		dead_t = 0.0
 		state = "dead"
 		play_sound("death", "sting")
 		save_score()
@@ -652,15 +733,39 @@ func drop_pickup(pos: Vector2, kind: String) -> void:
 	pickups.append({"pos": pos, "kind": kind, "t": 0.0})
 
 func spawn_particles(pos: Vector2, color: Color, count: int, speed: float) -> void:
-	if fx:
-		fx.burst(pos, color, count, speed)
-	for i in range(count):
+	if particle_level == 0:
+		return
+	var n := count if particle_level == 2 else maxi(2, count / 2)
+	# No double spawn: CPU sparks for hits, pooled GPU burst only for big moments.
+	if fx and count >= 22:
+		fx.burst(pos, color, n, speed)
+		n = maxi(3, n / 3)
+	var room: int = TUNE.particle_cap - particles.size()
+	if room <= 0:
+		return
+	n = mini(n, room)
+	for i in range(n):
 		var a := rng.randf() * TAU
 		particles.append({"pos": pos, "vel": Vector2(cos(a), sin(a)) * rng.randf_range(speed * 0.3, speed),
 			"t": rng.randf_range(0.25, 0.55), "color": color, "size": rng.randf_range(2.5, 5.5)})
 
 # ---------- update ----------
 func _process(delta: float) -> void:
+	# Perf overlay data: real frame time, worst in the last second.
+	var now_usec := Time.get_ticks_usec()
+	if perf_last_usec > 0:
+		var ms := float(now_usec - perf_last_usec) / 1000.0
+		if ms > 0.0 and ms < 1000.0:
+			perf_fps = lerpf(perf_fps, 1000.0 / ms, 0.08)
+			perf_window_ms = maxf(perf_window_ms, ms)
+			perf_window_t += delta
+			if perf_window_t >= 1.0:
+				perf_worst_ms = perf_window_ms
+				perf_window_ms = 0.0
+				perf_window_t = 0.0
+	perf_last_usec = now_usec
+	if state == "dead":
+		dead_t += delta
 	time_global += delta
 	boss_banner_t = maxf(0.0, boss_banner_t - delta)
 	fade_t = maxf(0.0, fade_t - delta)
@@ -700,7 +805,7 @@ func _process(delta: float) -> void:
 		update_world(delta)
 		if room_cleared() and not door_open:
 			door_open = true
-			show_message("Room clear! Go east →")
+			show_message("Room clear! Go east >>")
 			play_sound("clear")
 	update_fx(delta)
 	queue_redraw()
@@ -709,6 +814,26 @@ func update_player(delta: float) -> void:
 	for k in ["attack_cd", "dash_cd", "parry_cd", "q_cd", "hurt_flash", "swing_t", "ex_cd", "meter_shake", "cleave_cd"]:
 		player[k] = maxf(0.0, player[k] - delta)
 	player.parry_t = maxf(0.0, player.parry_t - delta)
+	player.hurt_invuln_t = maxf(0.0, player.hurt_invuln_t - delta)
+	# Fire buffered input the moment it becomes legal.
+	if buffer_t > 0.0:
+		# Hold the buffer through dash/Q so a click at dash start still lands.
+		if player.dash_t <= 0.0 and player.q_t <= 0.0:
+			buffer_t -= delta
+		if buffer_t <= 0.0:
+			buffer_action = ""
+		elif buffer_action == "attack" and can_attack():
+			buffer_action = ""
+			buffer_t = 0.0
+			try_attack()
+		elif buffer_action == "cleave" and player.cleave_cd <= 0.0 and player.q_t <= 0.0 and player.dash_t <= 0.0 and player.cleave_t <= 0.0:
+			buffer_action = ""
+			buffer_t = 0.0
+			try_cleave()
+		elif buffer_action == "dash" and player.dash_cd <= 0.0 and player.q_t <= 0.0:
+			buffer_action = ""
+			buffer_t = 0.0
+			try_dash()
 	if player.cleave_t > 0.0:
 		player.cleave_t -= delta
 		if player.cleave_t <= 0.0:
@@ -802,7 +927,7 @@ func next_room() -> void:
 	if room_num < TUNE.rooms_per_floor:
 		room_num += 1
 		gen_room()
-		show_message("Floor %d · Room %d" % [floor_num, room_num])
+		show_message("Floor %d | Room %d" % [floor_num, room_num])
 	elif floor_num % 5 == 0:
 		state = "shop"
 		play_sound("win", "clear")
@@ -1046,14 +1171,14 @@ func thorn_choose_move(e: Dictionary, dir: Vector2, dist: float) -> void:
 		"spikes", "spikes_ring":
 			e.timer = 0.5
 			play_sound("bone_crack")
-			show_message("Bone spikes — move!")
+			show_message("Bone spikes - move!")
 		"shards":
 			e.timer = 0.48
 			play_sound("bone_rattle")
 		"lance":
 			e.timer = 0.58
 			play_sound("lance_wind")
-			show_message("Lance thrust — dash!")
+			show_message("Lance thrust - dash!")
 		"scream":
 			e.timer = 0.62
 			play_sound("bone_scream")
@@ -1117,6 +1242,13 @@ func thorn_phase2(e: Dictionary) -> void:
 	hitstop = maxf(hitstop, 0.07)
 	spawn_particles(e.pos + Vector2(0, -30), Color(0.94, 0.88, 0.74), 42, 380.0)
 	thorn_scream(e)
+	# Adds only now, at the edges, staggered - phase 1 is Vesper alone.
+	if not phase2_adds_spawned:
+		phase2_adds_spawned = true
+		spawn_enemy("warrior", Vector2(ARENA.end.x - 90, ARENA.position.y + 90))
+		spawn_enemy("mage", Vector2(ARENA.end.x - 90, ARENA.end.y - 90))
+		for i in range(enemies.size() - 2, enemies.size()):
+			enemies[i].stagger_t = 0.8
 
 func thorn_scream(e: Dictionary) -> void:
 	play_sound("bone_scream", "sting")
@@ -1424,7 +1556,7 @@ func _draw() -> void:
 	draw_rect(Rect2(dc.x - 20, dc.y - 92, 42, 20), Color(0.30, 0.34, 0.44))
 	draw_rect(Rect2(dc.x - 20, dc.y + 72, 42, 20), Color(0.30, 0.34, 0.44))
 	if door_open:
-		draw_string(font, dc + Vector2(-86, -96), "EXIT →", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(0.55, 1, 0.68))
+		draw_string(font, dc + Vector2(-86, -96), "EXIT >>", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(0.55, 1, 0.68))
 	# props as shaded iso boxes / cylinders
 	for c in crates:
 		if c.fade <= 0.0:
@@ -1518,7 +1650,10 @@ func _draw() -> void:
 			var pcol := Color(0.15, 0.78, 0.72)
 			if player.hurt_flash > 0.0 and int(Time.get_ticks_msec() / 70) % 2 == 0:
 				pcol = Color(1, 0.42, 0.36)
-			draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, 1.0, "hero",
+			var hero_alpha := 1.0
+			if player.hurt_invuln_t > 0.0 and int(Time.get_ticks_msec() / 80) % 2 == 0:
+				hero_alpha = 0.35 # visible post-hit invulnerability blink
+			draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, hero_alpha, "hero",
 				false, "q" if player.q_t > 0.0 else ("cleave" if player.cleave_t > 0.0 else ""), 1.0 if player.dash_t > 0.0 else 0.0)
 			if player.parry_t > 0.0 or parry_flash_t > 0.0:
 				# E SHIELD: directional arc facing aim only — never a full circle.
@@ -1610,12 +1745,12 @@ func _draw() -> void:
 		draw_arc(c, 64, ang - 0.55, ang + 0.55, 20, Color(1.3, 0.25, 0.2, clampf(dmg_dir_t, 0, 1)), 8)
 	draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	draw_hud()
+	draw_perf_overlay()
 	if boss_banner_t > 0.0 and state == "play":
-		var ba := clampf(boss_banner_t, 0.0, 1.0)
-		draw_rect(Rect2(0, 150, W, 92), Color(0.05, 0.02, 0.02, 0.72 * ba))
-		draw_rect(Rect2(0, 150, W, 3), Color(1.3, 0.55, 0.18, ba))
-		draw_rect(Rect2(0, 239, W, 3), Color(1.3, 0.55, 0.18, ba))
-		center_text("⚔  " + boss_name + "  ⚔", 212, 52, Color(boss_color.r, boss_color.g, boss_color.b, ba))
+		var ba := clampf(boss_banner_t / 0.5, 0.0, 1.0)
+		draw_rect(Rect2(320, 196, W - 640, 60), Color(0.04, 0.02, 0.06, 0.88 * ba))
+		draw_rect(Rect2(320, 196, W - 640, 60), Color(1.3, 0.55, 0.18, ba), false, 3)
+		center_text(boss_name, 238, 42, Color(boss_color.r, boss_color.g, boss_color.b, ba))
 	if fade_t > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0, 0, 0, clampf(fade_t / 0.45, 0, 1) * 0.85))
 	match state:
@@ -1633,9 +1768,12 @@ func _draw_boss_hazards() -> void:
 		if not sp.active:
 			var u: float = 1.0 - clampf(sp.t / TUNE.thorn_spike_tele, 0.0, 1.0)
 			var pulse := 0.65 + 0.35 * sin(time_global * 18.0 + float(sp.seed))
-			draw_colored_polygon(_diamond(pos, 92, 46), Color(0.05, 0.03, 0.08, 0.55))
-			draw_polyline(PackedVector2Array([pos + Vector2(0, -23), pos + Vector2(46, 0), pos + Vector2(0, 23), pos + Vector2(-46, 0), pos + Vector2(0, -23)]),
-				Color(0.95, 0.88, 0.70, pulse), 3.5)
+			draw_colored_polygon(_diamond(pos, 116, 58), Color(0.85, 0.20, 0.10, 0.30 + 0.22 * u))
+			draw_colored_polygon(_diamond(pos, 84, 42), Color(1.0, 0.55, 0.15, 0.28 + 0.30 * u))
+			draw_polyline(PackedVector2Array([pos + Vector2(0, -29), pos + Vector2(58, 0), pos + Vector2(0, 29), pos + Vector2(-58, 0), pos + Vector2(0, -29)]),
+				Color(1.25, 1.05, 0.55, pulse), 6.0)
+			draw_polyline(PackedVector2Array([pos + Vector2(0, -21), pos + Vector2(42, 0), pos + Vector2(0, 21), pos + Vector2(-42, 0), pos + Vector2(0, -21)]),
+				Color(1.3, 0.45, 0.20, pulse), 4.0)
 			for i in range(6):
 				var a: float = float(sp.seed) + TAU * float(i) / 6.0
 				var d := Vector2(cos(a), sin(a) * 0.5)
@@ -1666,8 +1804,9 @@ func _draw_boss_hazards() -> void:
 			for i in range(49):
 				var ang := TAU * float(i) / 48.0
 				pts.append(rg.pos + Vector2(cos(ang) * rr, sin(ang) * rr * 0.78))
-			draw_polyline(pts, Color(0.98, 0.90, 0.78, a * (0.95 - ring * 0.25)), 8.0 - ring * 2.0)
-			draw_polyline(pts, Color(0.72, 0.45, 1.1, a * 0.5), 3.0)
+			draw_polyline(pts, Color(0.05, 0.02, 0.08, a * 0.85), 15.0 - ring * 3.0)
+			draw_polyline(pts, Color(1.25, 1.05, 0.80, a * (1.0 - ring * 0.22)), 9.0 - ring * 2.0)
+			draw_polyline(pts, Color(0.85, 0.50, 1.25, a * 0.8), 4.0)
 
 func _draw_floor() -> void:
 	# raised platform slab
@@ -1990,13 +2129,22 @@ func text(t: String, pos: Vector2, size: int, color: Color, align := HORIZONTAL_
 func center_text(t: String, y: float, size: int, color: Color) -> void:
 	draw_string(font, Vector2(0, y), t, HORIZONTAL_ALIGNMENT_CENTER, W, size, color)
 
+func draw_perf_overlay() -> void:
+	# Always-on in test builds: FPS + worst frame + quality A/B state.
+	var r := Rect2(1006, 632, 256, 76)
+	draw_rect(r, Color(0.02, 0.03, 0.05, 0.90))
+	draw_rect(r, Color(0.45, 0.95, 0.75, 0.9), false, 2)
+	var fps_col := Color(0.55, 1, 0.65) if perf_fps >= 50.0 else (Color(1, 0.85, 0.4) if perf_fps >= 30.0 else Color(1, 0.45, 0.4))
+	text("%d FPS  worst %d ms" % [int(round(perf_fps)), int(round(perf_worst_ms))], r.position + Vector2(12, 28), 21, fps_col)
+	text("F6:G %s  F7:L %s  F8:P %s" % ["ON" if glow_on else "OFF", "ON" if lights_on else "OFF", ["OFF", "LOW", "HIGH"][particle_level]], r.position + Vector2(12, 56), 16, Color(0.85, 0.92, 1))
+
 func draw_hud() -> void:
 	if state == "title":
 		return
-	draw_rect(Rect2(18, 14, 520, 64), Color(0.03, 0.04, 0.08, 0.72))
+	draw_rect(Rect2(18, 14, 520, 64), Color(0.03, 0.04, 0.08, 0.90))
 	draw_rect(Rect2(18, 14, 520, 64), Color(0.35, 0.42, 0.60, 0.8), false, 2)
-	draw_rect(Rect2(958, 14, 304, 104), Color(0.03, 0.04, 0.08, 0.72))
-	draw_rect(Rect2(958, 14, 304, 104), Color(0.35, 0.42, 0.60, 0.8), false, 2)
+	draw_rect(Rect2(940, 14, 322, 104), Color(0.03, 0.04, 0.08, 0.90))
+	draw_rect(Rect2(940, 14, 322, 104), Color(0.45, 0.55, 0.75, 0.95), false, 2)
 	# HP bar
 	draw_rect(Rect2(28, 24, 300, 24), Color(0, 0, 0, 0.6))
 	draw_rect(Rect2(30, 26, 296 * clampf(player.hp / player.max_hp, 0, 1), 20), Color(0.35, 0.9, 0.45))
@@ -2015,16 +2163,16 @@ func draw_hud() -> void:
 	elif player.ex_cd > 0.0:
 		ex_label = "EX cooldown %ds" % int(ceil(player.ex_cd))
 	text(ex_label, Vector2(338, 67), 18, tcol if full and player.ex_cd <= 0.0 else Color(0.55, 0.58, 0.65))
-	text("%sFloor %d · Room %d/%d" % ["TEST · " if test_mode else "", floor_num, room_num, TUNE.rooms_per_floor], Vector2(980, 42), 24, Color(1, 0.85, 0.35) if test_mode else Color.WHITE)
-	text("Coins %d%s" % [coins, "  KEY" if has_key else ""], Vector2(980, 72), 21, Color(1, 0.85, 0.35))
+	text("%sFloor %d | Room %d/%d" % ["TEST | " if test_mode else "", floor_num, room_num, TUNE.rooms_per_floor], Vector2(962, 42), 24, Color(1, 0.85, 0.35) if test_mode else Color.WHITE)
+	text("Coins %d%s" % [coins, "  KEY" if has_key else ""], Vector2(962, 72), 21, Color(1, 0.85, 0.35))
 	# room pips minimap
 	for i in range(TUNE.rooms_per_floor):
 		var c := Color(0.4, 0.95, 0.6) if i + 1 < room_num else (Color(1, 0.85, 0.3) if i + 1 == room_num else Color(0.3, 0.33, 0.4))
-		draw_rect(Rect2(980 + i * 44, 86, 36, 22), c)
+		draw_rect(Rect2(962 + i * 44, 86, 36, 22), c)
 	# boss HP bar
 	for e in enemies:
 		if e.kind in ["brute", "thorn"] and not e.dead and state == "play":
-			var bname := "VESPER THORN" + (" — ENRAGED" if e.kind == "thorn" and e.phase == 2 else "") if e.kind == "thorn" else "BRUTE KING"
+			var bname := "VESPER THORN" + (" - ENRAGED" if e.kind == "thorn" and e.phase == 2 else "") if e.kind == "thorn" else "BRUTE KING"
 			var bcol := Color(0.52, 0.30, 0.82) if e.kind == "thorn" else Color(1.15, 0.42, 0.16)
 			draw_rect(Rect2(390, 86, 500, 26), Color(0, 0, 0, 0.65))
 			draw_rect(Rect2(393, 89, 494 * clampf(e.hp / e.max_hp, 0, 1), 20), bcol)
@@ -2037,11 +2185,15 @@ func draw_hud() -> void:
 	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q vacuum", player.q_cd], ["RMB cleave", player.cleave_cd]]
 	for i in range(cds.size()):
 		var ready: bool = cds[i][1] <= 0.0
-		text(cds[i][0], Vector2(28 + i * 150, 700), 18, Color(0.6, 1, 0.7) if ready else Color(0.45, 0.48, 0.55))
+		text(cds[i][0], Vector2(28 + i * 150, 694), 18, Color(0.6, 1, 0.7) if ready else Color(0.45, 0.48, 0.55))
 	if not blessings_owned.is_empty():
-		text("Blessings: " + ", ".join(blessings_owned), Vector2(660, 700), 18, Color(0.75, 0.85, 1))
+		text("Blessings: " + ", ".join(blessings_owned), Vector2(640, 694), 18, Color(0.75, 0.85, 1))
 	if message_t > 0.0:
-		center_text(message, 146, 30, Color(1, 0.92, 0.6))
+		# Callout low on screen with a dark pill: never covers the boss.
+		var mw := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, 28).x + 44.0
+		draw_rect(Rect2(500 - mw / 2, 614, mw, 44), Color(0.03, 0.03, 0.06, 0.88))
+		draw_rect(Rect2(500 - mw / 2, 614, mw, 44), Color(1, 0.85, 0.4, 0.9), false, 2)
+		draw_string(font, Vector2(500 - mw / 2, 645), message, HORIZONTAL_ALIGNMENT_CENTER, mw, 28, Color(1, 0.94, 0.65))
 
 func panel() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.03, 0.04, 0.07, 0.82))
@@ -2054,14 +2206,14 @@ func draw_title() -> void:
 	var pill := Rect2(W / 2 - 240, 178, 480, 52)
 	draw_rect(pill, Color(0.35, 0.22, 0.03, 0.92))
 	draw_rect(pill, Color(1, 0.82, 0.25), false, 4)
-	draw_string(font, Vector2(pill.position.x, pill.position.y + 38), VERSION + " · Godot 4", HORIZONTAL_ALIGNMENT_CENTER, pill.size.x, 34, Color(1, 0.9, 0.45))
+	draw_string(font, Vector2(pill.position.x, pill.position.y + 38), VERSION + " | Godot 4", HORIZONTAL_ALIGNMENT_CENTER, pill.size.x, 34, Color(1, 0.9, 0.45))
 	draw_fighter(Vector2(W / 2, 330), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
-	center_text("WASD move · Mouse aim · Click combo", 440, 26, Color.WHITE)
-	center_text("E parry · SPACE dash · Q vacuum · RMB cleave · R Tempest", 472, 26, Color(0.8, 0.87, 1))
+	center_text("WASD move | Mouse aim | Click combo", 440, 26, Color.WHITE)
+	center_text("E parry | SPACE dash | Q vacuum | RMB cleave | R Tempest", 472, 26, Color(0.8, 0.87, 1))
 	center_text("SHIFT + move = EX super (full Tempest only!)", 504, 24, Color(1, 0.85, 0.35))
 	if title_note != "":
 		center_text(title_note, 536, 22, Color(0.55, 1, 0.65))
-	var labels := [["▶  START RUN", "ENTER", Color(0.18, 0.55, 0.30)], ["⚔ BOSS TEST: VESPER", "B · floor 10 · no score", Color(0.45, 0.22, 0.62)], ["⚔ BOSS TEST: BRUTE", "G · floor 5 · no score", Color(0.62, 0.34, 0.10)]]
+	var labels := [["START RUN", "ENTER", Color(0.18, 0.55, 0.30)], ["BOSS TEST: VESPER", "B | floor 10 | no score", Color(0.45, 0.22, 0.62)], ["BOSS TEST: BRUTE", "G | floor 5 | no score", Color(0.62, 0.34, 0.10)]]
 	var mouse := get_global_mouse_position()
 	for i in range(3):
 		var r := title_button_rect(i)
@@ -2071,6 +2223,7 @@ func draw_title() -> void:
 		draw_string(font, Vector2(r.position.x, r.position.y + 34), labels[i][0], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 25, Color.WHITE)
 		draw_string(font, Vector2(r.position.x, r.position.y + 60), labels[i][1], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, Color(1, 0.92, 0.7))
 	center_text("Boss test: full HP + full Tempest + FIRE blessing", 662, 20, Color(0.75, 0.82, 0.95))
+	center_text("Laggy? F6 glow | F7 lights | F8 particles", 692, 19, Color(0.55, 0.95, 0.8))
 
 func draw_pause() -> void:
 	panel()
@@ -2078,8 +2231,9 @@ func draw_pause() -> void:
 	center_text("Done: combat, dungeon, blessings, shop, 2 bosses", 260, 24, Color(0.7, 1, 0.75))
 	center_text("In progress: Godot art + sound polish", 300, 24, Color(1, 0.9, 0.6))
 	center_text("Not done: hub, online leaderboard, controller", 340, 24, Color(1, 0.65, 0.6))
-	center_text("Sound: %s · Volume %d%%  (M mute, +/- volume)" % ["OFF" if muted else "ON", int(volume * 100)], 420, 24, Color.WHITE)
-	center_text("F = copy feedback · ESC = resume", 470, 24, Color(0.8, 0.87, 1))
+	center_text("Sound: %s | Volume %d%%  (M mute, +/- volume)" % ["OFF" if muted else "ON", int(volume * 100)], 420, 24, Color.WHITE)
+	center_text("F = copy feedback | ESC/P = resume", 460, 24, Color(0.8, 0.87, 1))
+	center_text("Quality A/B: F6 glow %s | F7 lights %s | F8 particles %s" % ["ON" if glow_on else "OFF", "ON" if lights_on else "OFF", ["OFF", "LOW", "HIGH"][particle_level]], 500, 22, Color(0.55, 0.95, 0.8))
 
 func draw_blessing() -> void:
 	panel()
@@ -2097,7 +2251,7 @@ func draw_blessing() -> void:
 
 func draw_shop() -> void:
 	panel()
-	center_text("REST STOP — SHOP", 150, 50, Color(0.55, 1, 0.7))
+	center_text("REST STOP - SHOP", 150, 50, Color(0.55, 1, 0.7))
 	center_text("Coins: %d" % coins, 200, 28, Color(1, 0.85, 0.35))
 	var items := [
 		["1  HEAL", "+45 HP", "%d coins" % TUNE.shop_heal_cost, Color(0.4, 0.95, 0.5)],
@@ -2119,10 +2273,10 @@ func draw_dead() -> void:
 	panel()
 	center_text("YOU DIED", 190, 72, Color(0.98, 0.4, 0.35))
 	center_text("Killed by: %s" % killer, 262, 28, Color.WHITE)
-	center_text("Floor %d · Kills %d · Time %ds" % [floor_num, kills, int(run_time)], 308, 26, Color(0.85, 0.9, 1))
+	center_text("Floor %d | Kills %d | Time %ds" % [floor_num, kills, int(run_time)], 308, 26, Color(0.85, 0.9, 1))
 	var tip := "Tip: parry magic, dash through danger."
 	if killer == "lava":
-		tip = "Tip: dash across lava — no burn mid-dash."
+		tip = "Tip: dash across lava - no burn mid-dash."
 	elif killer == "brute":
 		tip = "Tip: bait the Brute swing, then punish."
 	elif killer == "Vesper Thorn":
@@ -2130,8 +2284,11 @@ func draw_dead() -> void:
 	center_text(tip, 352, 24, Color(1, 0.9, 0.6))
 	center_text("BEST RUNS", 430, 26, Color(1, 0.85, 0.35))
 	for i in range(mini(scores.size(), 5)):
-		center_text("%d. Floor %d · %d kills · %ds" % [i + 1, scores[i].floor, scores[i].kills, scores[i].time], 468 + i * 32, 22, Color.WHITE)
-	center_text("BOSS TEST — no score saved · Click / ENTER back to title" if test_mode else "Click / ENTER retry · F copy feedback", 668, 26, Color(0.55, 1, 0.65))
+		center_text("%d. Floor %d | %d kills | %ds" % [i + 1, scores[i].floor, scores[i].kills, scores[i].time], 468 + i * 32, 22, Color.WHITE)
+	if dead_t < TUNE.death_click_delay:
+		center_text("...", 668, 26, Color(0.6, 0.65, 0.75))
+	else:
+		center_text("BOSS TEST - no score saved | Click / ENTER back to title" if test_mode else "Click / ENTER retry | F copy feedback", 668, 26, Color(0.55, 1, 0.65))
 
 # ---------- smoke tests: godot --headless -- --smoke ----------
 func run_smoke_tests() -> void:
@@ -2231,7 +2388,7 @@ func run_smoke_tests() -> void:
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
 	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
-	check.call("boss test version", VERSION == "ALPHA v0.7-godot")
+	check.call("boss test version", VERSION == "ALPHA v0.8-godot")
 	# --- Q vacuum vs dash ghosts vs E shield vs RMB cleave: three+ silhouettes ---
 	floor_num = 1
 	room_num = 1
@@ -2356,6 +2513,97 @@ func run_smoke_tests() -> void:
 	check.call("boss test brute jumps to floor 5", test_mode and floor_num == 5 and test_brute)
 	start_run()
 	check.call("normal start still floor 1, no test mode", floor_num == 1 and room_num == 1 and not test_mode and state == "play")
+	# --- v0.8 flow/fairness: buffer, dash-cancel, invuln, adds, death delay, pause, particles ---
+	start_run()
+	enemies.clear()
+	player.pos = Vector2(560, 400)
+	player.vel = Vector2.ZERO
+	player.hp = 100.0
+	player.hurt_invuln_t = 0.0
+	player.dash_t = 0.0
+	aim_override = Vector2.RIGHT
+	spawn_enemy("warrior", player.pos + Vector2(70, 0))
+	# click during attack cooldown is buffered, fires when cooldown ends
+	player.attack_cd = 0.10
+	player.q_t = 0.0
+	player.cleave_t = 0.0
+	var buf_hp: float = enemies[0].hp
+	check.call("click during cooldown buffered not eaten", not try_attack() and buffer_action == "attack" and enemies[0].hp == buf_hp)
+	for i in range(12):
+		update_player(0.016)
+	check.call("buffered attack fires after cooldown", enemies[0].hp < buf_hp and buffer_action == "")
+	# buffer expires after ~120ms
+	player.attack_cd = 5.0
+	try_attack()
+	for i in range(12):
+		update_player(0.016)
+	check.call("buffer expires ~120ms", buffer_action == "")
+	player.attack_cd = 0.0
+	# click during dash buffered, fires after dash
+	player.dash_cd = 0.0
+	player.q_t = 0.0
+	try_dash()
+	var dash_hp: float = enemies[0].hp
+	enemies[0].pos = player.pos + Vector2(70, 0)
+	try_attack()
+	for i in range(16):
+		enemies[0].pos = player.pos + Vector2(70, 0)
+		update_player(0.016)
+	check.call("buffered attack fires out of dash", enemies[0].hp < dash_hp)
+	# dash-cancel recovery + cleave wind-up
+	player.dash_t = 0.0
+	player.dash_cd = 0.0
+	player.attack_cd = 0.30
+	player.cleave_t = 0.20
+	player.cleave_cd = 1.6
+	check.call("dash cancels recovery + cleave wind-up", try_dash() and player.attack_cd == 0.0 and player.cleave_t == 0.0 and player.dash_t > 0.0)
+	player.dash_t = 0.0
+	# post-hit invulnerability blocks chain damage
+	player.hp = 100.0
+	player.hurt_invuln_t = 0.0
+	damage_player(20.0, "warrior")
+	var inv_hp: float = player.hp
+	damage_player(20.0, "warrior")
+	damage_player(20.0, "mage")
+	check.call("post-hit i-frames block chain damage", inv_hp == 80.0 and player.hp == 80.0 and player.hurt_invuln_t > 0.0)
+	for i in range(60):
+		update_player(0.016)
+	damage_player(10.0, "warrior")
+	check.call("damage lands again after invuln ends", player.hp == 70.0)
+	# boss test phase 1: Vesper alone, no adds
+	start_boss_test("thorn")
+	check.call("boss test phase 1 no adds", enemies.size() == 1 and enemies[0].kind == "thorn")
+	# phase 2 adds spawn once, delayed
+	var thorn2: Dictionary = enemies[0]
+	thorn2.hp = thorn2.max_hp * 0.5
+	player.hurt_invuln_t = 0.0
+	damage_enemy(thorn2, thorn2.max_hp * 0.1, Vector2.ZERO)
+	check.call("phase 2 adds spawn once", thorn2.phase == 2 and enemies.size() == 3)
+	# death click delay
+	player.hp = 1.0
+	player.dash_t = 0.0
+	player.hurt_invuln_t = 0.0
+	damage_player(50.0, "Vesper Thorn")
+	check.call("death starts click delay", state == "dead" and dead_t < TUNE.death_click_delay)
+	# Esc/P pause toggle function
+	start_run()
+	toggle_pause()
+	var paused_ok: bool = state == "pause"
+	toggle_pause()
+	check.call("Esc pause toggles", paused_ok and state == "play")
+	# particle cap respected + no GPU node per hit
+	particles.clear()
+	particle_level = 2
+	var fx_children0: int = fx.get_child_count()
+	for i in range(40):
+		spawn_particles(player.pos, Color.WHITE, 7, 220.0)
+	check.call("particle cap respected", particles.size() <= TUNE.particle_cap)
+	check.call("small hits spawn no GPU burst nodes", fx.get_child_count() <= fx_children0 + 1)
+	# floor 1 fairness: 3 enemies room 1, reduced damage
+	floor_num = 1
+	room_num = 1
+	gen_room()
+	check.call("floor 1 room 1 learnable count + damage", enemies.size() == 3 and enemies[0].damage < 12.0)
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
 
 

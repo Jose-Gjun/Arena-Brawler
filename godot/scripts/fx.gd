@@ -13,6 +13,13 @@ var lava_mat: ShaderMaterial
 var vignette_mat: ShaderMaterial
 var modulate_node: CanvasModulate
 var time := 0.0
+var env_ref: Environment
+var glow_on := true
+var lights_on := true
+var particle_level := 2
+var burst_pool: Array = [] # pooled GPUParticles2D, reused - no alloc per hit
+var burst_idx := 0
+var ember_nodes: Array = []
 
 const LAVA_SHADER := """
 shader_type canvas_item;
@@ -85,6 +92,28 @@ func setup() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
+	env_ref = env
+	# Pre-build the burst pool once: shared texture, one material each, reused.
+	for i in range(10):
+		var bp := GPUParticles2D.new()
+		bp.amount = 40
+		bp.lifetime = 0.55
+		bp.one_shot = true
+		bp.explosiveness = 0.92
+		bp.z_index = 30
+		bp.emitting = false
+		var bm := ParticleProcessMaterial.new()
+		bm.direction = Vector3(0, -1, 0)
+		bm.spread = 180.0
+		bm.gravity = Vector3(0, 420, 0)
+		bm.damping_min = 120.0
+		bm.damping_max = 260.0
+		bm.scale_min = 0.10
+		bm.scale_max = 0.30
+		bp.process_material = bm
+		bp.texture = spark_tex
+		add_child(bp)
+		burst_pool.append(bp)
 	hero_light = _light(Color(0.75, 1.0, 0.95), 1.35, 2.6)
 	for i in range(2):
 		torch_lights.append(_light(Color(1.0, 0.62, 0.28), 1.5, 2.2))
@@ -118,15 +147,29 @@ func _light(color: Color, energy: float, scale_: float) -> PointLight2D:
 	add_child(l)
 	return l
 
+func apply_quality(glow: bool, lights: bool, particles: int) -> void:
+	glow_on = glow
+	lights_on = lights
+	particle_level = particles
+	if env_ref:
+		env_ref.glow_enabled = glow
+	for l in [hero_light, lava_light, chest_light] + torch_lights:
+		if l:
+			l.visible = lights
+	for e in ember_nodes:
+		e.emitting = particles > 0
+
 func sync(delta: float, hero_pos: Vector2, torch_positions: Array, lava_rects: Array,
 		chest_pos: Vector2, chest_active: bool, hurt: float, mood: Color) -> void:
 	time += delta
-	modulate_node.color = mood
+	hero_light.visible = lights_on
+	# Brighter base tint when lights/glow are off so the game never looks dim.
+	modulate_node.color = mood if (lights_on or glow_on) else Color(0.92, 0.95, 1.05)
 	hero_light.position = hero_pos + Vector2(0, -26)
 	hero_light.energy = 0.95 + sin(time * 3.1) * 0.06
 	for i in range(torch_lights.size()):
 		if i < torch_positions.size():
-			torch_lights[i].visible = true
+			torch_lights[i].visible = lights_on
 			torch_lights[i].position = torch_positions[i]
 			torch_lights[i].energy = 1.45 + sin(time * 11.0 + i * 2.4) * 0.22 + sin(time * 23.0 + i) * 0.1
 		else:
@@ -155,12 +198,12 @@ func sync(delta: float, hero_pos: Vector2, torch_positions: Array, lava_rects: A
 			embers(r.get_center(), r.size.x)
 	lava_mat.set_shader_parameter("t", time)
 	if lava_rects.size() > 0:
-		lava_light.visible = true
+		lava_light.visible = lights_on
 		lava_light.position = lava_rects[0].get_center()
 		lava_light.energy = 1.6 + sin(time * 5.0) * 0.25
 	else:
 		lava_light.visible = false
-	chest_light.visible = chest_active
+	chest_light.visible = chest_active and lights_on
 	if chest_active:
 		chest_light.position = chest_pos
 		chest_light.energy = 1.1 + sin(time * 4.0) * 0.3
@@ -168,35 +211,25 @@ func sync(delta: float, hero_pos: Vector2, torch_positions: Array, lava_rects: A
 	vignette_mat.set_shader_parameter("hurt", hurt)
 
 func burst(pos: Vector2, color: Color, count: int, speed: float, gravity_y: float = 420.0) -> void:
-	var p := GPUParticles2D.new()
-	p.amount = clampi(count, 4, 60)
-	p.lifetime = 0.55
-	p.one_shot = true
-	p.explosiveness = 0.92
-	p.z_index = 30
+	if particle_level == 0 or burst_pool.is_empty():
+		return
+	# Reuse next pooled emitter (round-robin). No new node/material/tween per hit.
+	var p: GPUParticles2D = burst_pool[burst_idx % burst_pool.size()]
+	burst_idx += 1
+	p.amount = clampi(count, 4, 48)
 	p.position = pos
-	var m := ParticleProcessMaterial.new()
-	m.direction = Vector3(0, -1, 0)
-	m.spread = 180.0
+	var m: ParticleProcessMaterial = p.process_material
 	m.initial_velocity_min = speed * 0.35
 	m.initial_velocity_max = speed
 	m.gravity = Vector3(0, gravity_y, 0)
-	m.damping_min = 120.0
-	m.damping_max = 260.0
-	m.scale_min = 0.10
-	m.scale_max = 0.30
 	m.color = Color(color.r * 1.7, color.g * 1.7, color.b * 1.7, 1.0)
-	p.process_material = m
-	p.texture = spark_tex
-	add_child(p)
-	p.emitting = true
-	var tw := create_tween()
-	tw.tween_interval(0.9)
-	tw.tween_callback(p.queue_free)
+	p.restart()
 
 func embers(pos: Vector2, width: float) -> void:
+	if ember_nodes.size() >= 4:
+		return # cap: lava embers never pile up
 	var p := GPUParticles2D.new()
-	p.amount = 26
+	p.amount = 14 if particle_level <= 1 else 26
 	p.lifetime = 1.6
 	p.z_index = 6
 	p.position = pos
@@ -214,4 +247,5 @@ func embers(pos: Vector2, width: float) -> void:
 	p.process_material = m
 	p.texture = spark_tex
 	add_child(p)
-	p.emitting = true
+	ember_nodes.append(p)
+	p.emitting = particle_level > 0
