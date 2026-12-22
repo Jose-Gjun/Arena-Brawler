@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler — Godot 4 port, ALPHA v0.3-godot vertical slice.
+## Arena Brawler — Godot 4 port, ALPHA v0.4-godot visual overhaul.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.3-godot"
+const VERSION := "ALPHA v0.4-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -70,17 +70,33 @@ var slow_trails: Array = []
 var chest := {}
 var door_open := false
 var audio_players: Array = []
+var fx: Node2D
+var time_global := 0.0
+var boss_banner_t := 0.0
+var fade_t := 0.0
+var dmg_dir := Vector2.ZERO
+var dmg_dir_t := 0.0
+var aim_override := Vector2.ZERO
+var shot_dir := ""
 var sounds := {}
 
 func _ready() -> void:
 	rng.randomize()
 	font = ThemeDB.fallback_font
+	fx = preload("res://scripts/fx.gd").new()
+	add_child(fx)
+	fx.setup()
 	_make_sounds()
 	_load_scores()
 	reset_player()
 	if "--smoke" in OS.get_cmdline_user_args() or "--smoke" in OS.get_cmdline_args():
 		run_smoke_tests()
 		get_tree().quit()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shots="):
+			shot_dir = a.trim_prefix("--shots=")
+	if shot_dir != "":
+		_run_screenshots()
 
 func reset_player() -> void:
 	player = {
@@ -112,6 +128,7 @@ func show_message(t: String) -> void:
 
 # ---------- room generation ----------
 func gen_room() -> void:
+	fade_t = 0.45
 	enemies.clear()
 	projectiles.clear()
 	crates.clear()
@@ -149,6 +166,7 @@ func gen_room() -> void:
 		spawn_enemy("warrior", Vector2(ARENA.get_center().x + 120, ARENA.position.y + 130))
 		spawn_enemy("mage", Vector2(ARENA.get_center().x + 120, ARENA.end.y - 130))
 		show_message("BRUTE KING!")
+		boss_banner_t = 2.4
 		play_sound("roar", "sting")
 	else:
 		var count := mini(3 + floor_num + room_num, 8)
@@ -251,6 +269,8 @@ func copy_feedback() -> void:
 
 # ---------- combat ----------
 func aim_dir() -> Vector2:
+	if aim_override != Vector2.ZERO:
+		return aim_override
 	var d: Vector2 = get_global_mouse_position() - player.pos
 	return d.normalized() if d.length() > 4.0 else player.aim
 
@@ -439,6 +459,12 @@ func damage_player(dmg: float, source: String) -> void:
 		return # dash i-frames
 	player.hp -= dmg
 	player.hurt_flash = 0.25
+	dmg_dir_t = 0.7
+	var nearest := 1e9
+	for e in enemies:
+		if not e.dead and e.pos.distance_to(player.pos) < nearest:
+			nearest = e.pos.distance_to(player.pos)
+			dmg_dir = (e.pos - player.pos).normalized()
 	shake = maxf(shake, 6.0)
 	play_sound("hurt")
 	if player.hp <= 0.0:
@@ -464,6 +490,8 @@ func drop_pickup(pos: Vector2, kind: String) -> void:
 	pickups.append({"pos": pos, "kind": kind, "t": 0.0})
 
 func spawn_particles(pos: Vector2, color: Color, count: int, speed: float) -> void:
+	if fx:
+		fx.burst(pos, color, count, speed)
 	for i in range(count):
 		var a := rng.randf() * TAU
 		particles.append({"pos": pos, "vel": Vector2(cos(a), sin(a)) * rng.randf_range(speed * 0.3, speed),
@@ -471,6 +499,26 @@ func spawn_particles(pos: Vector2, color: Color, count: int, speed: float) -> vo
 
 # ---------- update ----------
 func _process(delta: float) -> void:
+	time_global += delta
+	boss_banner_t = maxf(0.0, boss_banner_t - delta)
+	fade_t = maxf(0.0, fade_t - delta)
+	dmg_dir_t = maxf(0.0, dmg_dir_t - delta)
+	if fx:
+		var mood := Color(0.74, 0.79, 0.96)
+		if "fire" in blessings_owned: mood = Color(0.78, 0.62, 0.62)
+		elif "river" in blessings_owned: mood = Color(0.55, 0.72, 0.92)
+		elif "tech" in blessings_owned: mood = Color(0.55, 0.85, 0.82)
+		var hurt := 0.0
+		if state == "play" and player.hp < player.max_hp * 0.32:
+			hurt = 1.0 - player.hp / (player.max_hp * 0.32)
+		var chest_pos := Vector2.ZERO
+		var chest_on := false
+		if not chest.is_empty() and not chest.opened:
+			chest_pos = chest.pos
+			chest_on = true
+		fx.sync(delta, player.pos if not player.is_empty() else Vector2(640, 400),
+			[Vector2(ARENA.position.x + 450, ARENA.position.y - 18), Vector2(ARENA.end.x - 450, ARENA.position.y - 18)],
+			lava_rects, chest_pos, chest_on, hurt, mood)
 	if hitstop > 0.0:
 		hitstop -= delta
 		Engine.time_scale = 0.12
@@ -881,106 +929,188 @@ func _play_one(name: String) -> void:
 			p.play()
 			return
 
-# ---------- drawing ----------
+# ---------- drawing: isometric dungeon, lighting-friendly ----------
+func _hash2(x: int, y: int) -> float:
+	var n := sin(float(x * 127 + y * 311)) * 43758.5453
+	return n - floorf(n)
+
+func _diamond(center: Vector2, w: float, h: float) -> PackedVector2Array:
+	return PackedVector2Array([center + Vector2(0, -h / 2), center + Vector2(w / 2, 0),
+		center + Vector2(0, h / 2), center + Vector2(-w / 2, 0)])
+
+func _iso_box(pos: Vector2, w: float, d: float, height: float, top: Color, left: Color, right: Color) -> void:
+	var t := pos + Vector2(0, -height)
+	var top_pts := _diamond(t, w, d)
+	var l := top_pts[3]
+	var b := top_pts[2]
+	var r := top_pts[1]
+	draw_colored_polygon(PackedVector2Array([l, b, b + Vector2(0, height), l + Vector2(0, height)]), left)
+	draw_colored_polygon(PackedVector2Array([b, r, r + Vector2(0, height), b + Vector2(0, height)]), right)
+	draw_colored_polygon(top_pts, top)
+	draw_polyline(PackedVector2Array([top_pts[0], top_pts[1], top_pts[2], top_pts[3], top_pts[0]]), top.darkened(0.45), 2.0)
+
+func _glow(pos: Vector2, radius: float, color: Color) -> void:
+	for i in range(3):
+		var r := radius * (1.0 - i * 0.28)
+		draw_circle(pos, r, Color(color.r, color.g, color.b, color.a * (0.35 + i * 0.3)))
+
 func _draw() -> void:
 	var off := Vector2(rng.randf_range(-shake, shake), rng.randf_range(-shake, shake)) if shake > 0.2 else Vector2.ZERO
-	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.05, 0.06, 0.09))
+	# backdrop: deep gradient + distant pillars + fog
+	for i in range(12):
+		var t := float(i) / 12.0
+		draw_rect(Rect2(0, t * H, W, H / 12.0 + 1), Color(0.04 + 0.03 * t, 0.05 + 0.02 * t, 0.10 + 0.05 * (1.0 - t)))
+	for i in range(7):
+		var px := 40.0 + i * 195.0
+		draw_rect(Rect2(px, 0, 54, 150 + _hash2(i, 7) * 90), Color(0.07, 0.08, 0.13, 0.85))
+		draw_rect(Rect2(px - 8, 0, 70, 22), Color(0.09, 0.10, 0.16, 0.9))
+	for i in range(5):
+		var fx_ := fmod(time_global * 14.0 + i * 340.0, W + 320.0) - 160.0
+		draw_circle(Vector2(fx_, 90 + i * 130), 130, Color(0.55, 0.65, 0.9, 0.045))
 	draw_set_transform(off, 0, Vector2.ONE)
-	# dungeon floor tiles
-	for x in range(int(ARENA.position.x), int(ARENA.end.x), 64):
-		for y in range(int(ARENA.position.y), int(ARENA.end.y), 64):
-			var c := Color(0.13, 0.15, 0.2) if ((x / 64 + y / 64) % 2 == 0) else Color(0.11, 0.13, 0.18)
-			draw_rect(Rect2(x, y, 64, 64), c)
-	draw_rect(ARENA, Color(0.45, 0.5, 0.62), false, 5)
-	# lava
+	_draw_floor()
+	_draw_walls_back()
+	# lava rim (shader surface drawn by fx layer beneath fighters)
 	for r in lava_rects:
-		draw_rect(r, Color(0.85, 0.3, 0.05))
-		draw_rect(r.grow(-8), Color(1, 0.55, 0.1))
-		draw_rect(Rect2(r.position + Vector2(14, r.size.y * 0.42), Vector2(r.size.x - 28, 12)), Color(1, 0.8, 0.25))
+		var blob := PackedVector2Array()
+		for i in range(18):
+			var a := TAU * float(i) / 18.0
+			var wob := 1.0 + 0.10 * sin(a * 3.0 + r.position.x * 0.05) + 0.06 * sin(a * 5.0)
+			blob.append(r.get_center() + Vector2(cos(a) * r.size.x * 0.52, sin(a) * r.size.y * 0.58) * wob)
+		draw_colored_polygon(blob, Color(0.14, 0.05, 0.03))
+		var blob2 := PackedVector2Array()
+		for pt in blob:
+			blob2.append(r.get_center() + (pt - r.get_center()) * 0.93)
+		draw_colored_polygon(blob2, Color(0.38, 0.11, 0.04))
 	# river slow trails
 	for t in slow_trails:
-		draw_circle(t.pos, 42, Color(0.3, 0.7, 0.95, 0.18 * clampf(t.t, 0, 1)))
-	# door east
-	var door := Rect2(ARENA.end.x - 8, ARENA.get_center().y - 62, 16, 124)
-	draw_rect(door, Color(0.3, 0.95, 0.55) if door_open else Color(0.4, 0.3, 0.2))
+		_glow(t.pos, 48, Color(0.3, 0.7, 0.95, 0.20 * clampf(t.t, 0, 1)))
+		draw_arc(t.pos, 34, 0, TAU, 28, Color(0.55, 0.85, 1, 0.35 * clampf(t.t, 0, 1)), 3)
+	# door arch east
+	var dc := Vector2(ARENA.end.x + 2, ARENA.get_center().y)
 	if door_open:
-		draw_string(font, door.position + Vector2(-64, -12), "EXIT →", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(0.5, 1, 0.65))
-	# crates / barrels
+		_glow(dc, 95, Color(0.35, 1, 0.55, 0.30))
+	draw_rect(Rect2(dc.x - 14, dc.y - 78, 30, 156), Color(0.10, 0.22, 0.14) if door_open else Color(0.16, 0.12, 0.09))
+	draw_rect(Rect2(dc.x - 20, dc.y - 92, 42, 20), Color(0.30, 0.34, 0.44))
+	draw_rect(Rect2(dc.x - 20, dc.y + 72, 42, 20), Color(0.30, 0.34, 0.44))
+	if door_open:
+		draw_string(font, dc + Vector2(-86, -96), "EXIT →", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(0.55, 1, 0.68))
+	# props as shaded iso boxes / cylinders
 	for c in crates:
 		if c.fade <= 0.0:
 			continue
-		var col := Color(0.6, 0.42, 0.24, c.fade)
+		var a: float = c.fade
+		draw_colored_polygon(_diamond(c.pos + Vector2(0, 16), 58, 26), Color(0, 0, 0, 0.35 * a))
 		if c.barrel:
-			draw_circle(c.pos, 20, col)
-			draw_arc(c.pos, 20, 0, TAU, 24, Color(0.35, 0.24, 0.14, c.fade), 4)
-			draw_arc(c.pos, 12, 0, TAU, 20, Color(0.35, 0.24, 0.14, c.fade), 3)
+			draw_rect(Rect2(c.pos + Vector2(-19, -34), Vector2(38, 48)), Color(0.48, 0.30, 0.16, a))
+			draw_rect(Rect2(c.pos + Vector2(-19, -34), Vector2(13, 48)), Color(0.62, 0.42, 0.24, a))
+			draw_rect(Rect2(c.pos + Vector2(-19, -18), Vector2(38, 6)), Color(0.25, 0.25, 0.30, a))
+			draw_rect(Rect2(c.pos + Vector2(-19, 2), Vector2(38, 6)), Color(0.25, 0.25, 0.30, a))
+			draw_colored_polygon(_diamond(c.pos + Vector2(0, -34), 40, 18), Color(0.72, 0.52, 0.32, a))
 		else:
-			draw_rect(Rect2(c.pos - Vector2(20, 20), Vector2(40, 40)), col)
-			draw_rect(Rect2(c.pos - Vector2(20, 20), Vector2(40, 40)), Color(0.35, 0.24, 0.14, c.fade), false, 4)
-			draw_line(c.pos - Vector2(20, 20), c.pos + Vector2(20, 20), Color(0.35, 0.24, 0.14, c.fade), 3)
-	# chest
+			_iso_box(c.pos + Vector2(0, 14), 56, 32, 40,
+				Color(0.62, 0.44, 0.25, a), Color(0.38, 0.25, 0.14, a), Color(0.49, 0.33, 0.18, a))
+			draw_line(c.pos + Vector2(-20, -22), c.pos + Vector2(20, 8), Color(0.38, 0.25, 0.14, a), 4)
 	if not chest.is_empty() and chest.fade > 0.0:
 		var a: float = chest.fade
-		draw_rect(Rect2(chest.pos - Vector2(30, 22), Vector2(60, 44)), Color(0.55, 0.36, 0.16, a))
-		draw_rect(Rect2(chest.pos - Vector2(30, 22), Vector2(60, 16)), Color(0.95, 0.75, 0.25, a))
-		draw_circle(chest.pos, 8, Color(1, 0.85, 0.3, a))
+		if not chest.opened:
+			_glow(chest.pos + Vector2(0, -16), 74 + sin(time_global * 4.0) * 8, Color(1, 0.82, 0.3, 0.30 * a))
+		draw_colored_polygon(_diamond(chest.pos + Vector2(0, 24), 84, 34), Color(0, 0, 0, 0.4 * a))
+		_iso_box(chest.pos + Vector2(0, 22), 76, 42, 40,
+			Color(0.98, 0.78, 0.28, a), Color(0.45, 0.28, 0.12, a), Color(0.60, 0.38, 0.16, a))
+		draw_circle(chest.pos + Vector2(0, -8), 9, Color(1.4, 1.1, 0.4, a))
 		if not chest.opened and not has_key:
-			draw_string(font, chest.pos + Vector2(-26, -34), "LOCKED", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(1, 0.85, 0.4, a))
-	# pickups
+			draw_string(font, chest.pos + Vector2(-30, -52), "LOCKED", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(1, 0.87, 0.45, a))
 	for p in pickups:
 		var bob := sin(p.t * 6.0) * 4.0
+		_glow(p.pos + Vector2(0, bob), 30, Color(1, 0.85, 0.35, 0.28))
 		match p.kind:
 			"key":
-				draw_circle(p.pos + Vector2(0, bob), 10, Color(1, 0.85, 0.25))
-				draw_rect(Rect2(p.pos + Vector2(8, bob - 3), Vector2(16, 6)), Color(1, 0.85, 0.25))
+				draw_arc(p.pos + Vector2(-6, bob), 10, 0, TAU, 20, Color(1.3, 1.05, 0.35), 6)
+				draw_line(p.pos + Vector2(2, bob), p.pos + Vector2(24, bob), Color(1.3, 1.05, 0.35), 6)
+				draw_line(p.pos + Vector2(18, bob), p.pos + Vector2(18, bob + 9), Color(1.3, 1.05, 0.35), 5)
 			"heart":
-				draw_circle(p.pos + Vector2(-7, bob), 9, Color(0.95, 0.3, 0.4))
-				draw_circle(p.pos + Vector2(7, bob), 9, Color(0.95, 0.3, 0.4))
-				draw_colored_polygon(PackedVector2Array([p.pos + Vector2(-15, bob + 3), p.pos + Vector2(15, bob + 3), p.pos + Vector2(0, bob + 20)]), Color(0.95, 0.3, 0.4))
+				draw_circle(p.pos + Vector2(-7, bob), 9, Color(1.1, 0.32, 0.42))
+				draw_circle(p.pos + Vector2(7, bob), 9, Color(1.1, 0.32, 0.42))
+				draw_colored_polygon(PackedVector2Array([p.pos + Vector2(-15, bob + 3), p.pos + Vector2(15, bob + 3), p.pos + Vector2(0, bob + 20)]), Color(0.95, 0.28, 0.38))
 			"coin":
-				draw_circle(p.pos + Vector2(0, bob), 10, Color(1, 0.8, 0.25))
-				draw_arc(p.pos + Vector2(0, bob), 10, 0, TAU, 20, Color(0.8, 0.6, 0.1), 3)
-	# enemies then player (y-sort-ish)
+				draw_circle(p.pos + Vector2(0, bob), 11, Color(1.25, 0.95, 0.3))
+				draw_arc(p.pos + Vector2(0, bob), 11, 0, TAU, 20, Color(0.8, 0.6, 0.1), 3)
+	# y-sorted fighters
 	var draw_list: Array = []
 	for e in enemies:
 		draw_list.append({"y": e.pos.y, "e": e})
+	if state != "title":
+		draw_list.append({"y": player.pos.y, "e": {}})
 	draw_list.sort_custom(func(a, b): return a.y < b.y)
 	for item in draw_list:
-		draw_fighter(item.e.pos, item.e.radius, item.e.color, (player.pos - item.e.pos).normalized(),
-			item.e.walk, item.e.flash, item.e.fade, item.e.kind, item.e.state == "windup")
-		if not item.e.dead and item.e.hp < item.e.max_hp:
-			var w: float = item.e.radius * 2.0
-			draw_rect(Rect2(item.e.pos + Vector2(-w / 2, -item.e.radius - 18), Vector2(w, 6)), Color(0, 0, 0, 0.55))
-			draw_rect(Rect2(item.e.pos + Vector2(-w / 2, -item.e.radius - 18), Vector2(w * clampf(item.e.hp / item.e.max_hp, 0, 1), 6)), Color(0.95, 0.35, 0.3))
-	if state != "title":
-		var pcol := Color(0.15, 0.75, 0.7)
-		if player.hurt_flash > 0.0 and int(Time.get_ticks_msec() / 70) % 2 == 0:
-			pcol = Color(1, 0.4, 0.35)
-		draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, 1.0, "hero", player.parry_t > 0.0)
-		if player.parry_t > 0.0:
-			draw_arc(player.pos, 40, player.aim.angle() - 1.1, player.aim.angle() + 1.1, 24, Color(0.55, 0.9, 1), 6)
-	# projectiles: magic = glowing orb, wooden = arrow line
+		if item.e.is_empty():
+			var pcol := Color(0.15, 0.78, 0.72)
+			if player.hurt_flash > 0.0 and int(Time.get_ticks_msec() / 70) % 2 == 0:
+				pcol = Color(1, 0.42, 0.36)
+			draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, 1.0, "hero", player.parry_t > 0.0)
+			if player.parry_t > 0.0:
+				draw_arc(player.pos + Vector2(0, -18), 46, player.aim.angle() - 1.15, player.aim.angle() + 1.15, 26, Color(0.6, 1.1, 1.3), 7)
+			if ex_ready() and state == "play":
+				var pulse := 0.5 + 0.5 * sin(time_global * 6.0)
+				draw_arc(player.pos + Vector2(0, -16), 52 + pulse * 6, 0, TAU, 40, Color(1.5, 1.15, 0.35, 0.55 + pulse * 0.4), 4)
+		else:
+			var e: Dictionary = item.e
+			draw_fighter(e.pos, e.radius, e.color, (player.pos - e.pos).normalized(),
+				e.walk, e.flash, e.fade, e.kind, e.state == "windup")
+			if not e.dead and e.hp < e.max_hp and e.kind != "brute":
+				var w: float = e.radius * 2.0
+				draw_rect(Rect2(e.pos + Vector2(-w / 2, -e.radius - 34), Vector2(w, 6)), Color(0, 0, 0, 0.6))
+				draw_rect(Rect2(e.pos + Vector2(-w / 2, -e.radius - 34), Vector2(w * clampf(e.hp / e.max_hp, 0, 1), 6)), Color(1.05, 0.38, 0.32))
+	_draw_walls_front()
+	# projectiles with glow + trails
 	for p in projectiles:
 		if p.magic:
-			draw_circle(p.pos, 11, Color(0.4, 0.85, 1) if p.friendly else Color(0.85, 0.4, 1))
+			var col := Color(0.45, 0.95, 1.3) if p.friendly else Color(1.05, 0.45, 1.3)
+			_glow(p.pos, 34, Color(col.r, col.g, col.b, 0.4))
+			draw_circle(p.pos, 11, col)
 			draw_circle(p.pos, 5, Color.WHITE)
 		else:
 			var d: Vector2 = p.vel.normalized()
-			draw_line(p.pos - d * 16, p.pos + d * 10, Color(0.85, 0.7, 0.45), 4)
-			draw_circle(p.pos + d * 12, 4, Color(0.9, 0.9, 0.9))
-	# slash trails
+			draw_line(p.pos - d * 20, p.pos + d * 12, Color(0.9, 0.74, 0.48), 4)
+			draw_colored_polygon(PackedVector2Array([p.pos + d * 18, p.pos + d * 6 + d.orthogonal() * 5, p.pos + d * 6 - d.orthogonal() * 5]), Color(0.95, 0.95, 0.98))
+			draw_line(p.pos - d * 20, p.pos - d * 12 + d.orthogonal() * 7, Color(0.85, 0.4, 0.3), 4)
+	# slash arcs: filled gradient wedges
 	for s in slashes:
 		var a := clampf(s.t / 0.16, 0.0, 1.0)
+		var center: Vector2 = s.pos + Vector2(0, -18)
 		if s.get("spin", false):
-			draw_arc(s.pos, TUNE.r_range * 0.8, 0, TAU, 48, Color(1, 0.8, 0.3, a * 0.8), 12)
+			for ring in range(3):
+				draw_arc(center, TUNE.r_range * (0.62 + ring * 0.16), time_global * 9.0, time_global * 9.0 + TAU * 0.85, 44,
+					Color(1.45, 1.05, 0.35, a * (0.85 - ring * 0.22)), 13 - ring * 3)
 		else:
 			var base: float = s.dir.angle()
-			draw_arc(s.pos, TUNE.combo_range * 0.85, base - 0.95, base + 0.95, 28,
-				Color(1, 0.75, 0.25, a) if s.finisher else Color(0.85, 0.95, 1, a), 10 if s.finisher else 7)
+			var col := Color(1.45, 1.0, 0.35) if s.finisher else Color(0.8, 1.05, 1.25)
+			for layer in range(3):
+				var rad := TUNE.combo_range * (0.98 - layer * 0.17)
+				var pts := PackedVector2Array([center])
+				for i in range(15):
+					var ang := base - 1.05 + 2.1 * float(i) / 14.0
+					pts.append(center + Vector2(cos(ang), sin(ang) * 0.82) * rad)
+				draw_colored_polygon(pts, Color(col.r, col.g, col.b, a * (0.30 + layer * 0.24)))
+			draw_arc(center, TUNE.combo_range * 0.98, base - 1.05, base + 1.05, 30, Color(col.r, col.g, col.b, a), 5)
 	for p in particles:
-		draw_circle(p.pos, p.size, Color(p.color, clampf(p.t * 2.0, 0, 1)))
+		draw_circle(p.pos, p.size, Color(p.color.r * 1.4, p.color.g * 1.4, p.color.b * 1.4, clampf(p.t * 2.0, 0, 1)))
+	# damage direction indicator
+	if dmg_dir_t > 0.0 and dmg_dir != Vector2.ZERO and state == "play":
+		var c: Vector2 = player.pos + Vector2(0, -18)
+		var ang := dmg_dir.angle()
+		draw_arc(c, 64, ang - 0.55, ang + 0.55, 20, Color(1.3, 0.25, 0.2, clampf(dmg_dir_t, 0, 1)), 8)
 	draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	draw_hud()
+	if boss_banner_t > 0.0 and state == "play":
+		var ba := clampf(boss_banner_t, 0.0, 1.0)
+		draw_rect(Rect2(0, 150, W, 92), Color(0.05, 0.02, 0.02, 0.72 * ba))
+		draw_rect(Rect2(0, 150, W, 3), Color(1.3, 0.55, 0.18, ba))
+		draw_rect(Rect2(0, 239, W, 3), Color(1.3, 0.55, 0.18, ba))
+		center_text("⚔  BRUTE KING  ⚔", 212, 52, Color(1.25, 0.72, 0.3, ba))
+	if fade_t > 0.0:
+		draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0, 0, 0, clampf(fade_t / 0.45, 0, 1) * 0.85))
 	match state:
 		"title": draw_title()
 		"pause": draw_pause()
@@ -988,60 +1118,195 @@ func _draw() -> void:
 		"shop": draw_shop()
 		"dead": draw_dead()
 
+func _draw_floor() -> void:
+	# raised platform slab
+	draw_colored_polygon(PackedVector2Array([
+		ARENA.position + Vector2(-16, ARENA.size.y), ARENA.end + Vector2(16, 0),
+		ARENA.end + Vector2(16, 30), ARENA.position + Vector2(-16, ARENA.size.y + 30)]), Color(0.10, 0.11, 0.16))
+	var tw := 96.0
+	var th := 48.0
+	var row := 0
+	var y := ARENA.position.y - th
+	while y < ARENA.end.y + th:
+		var xoff := (row % 2) * tw * 0.5
+		var col_i := 0
+		var x := ARENA.position.x - tw + xoff
+		while x < ARENA.end.x + tw:
+			var center := Vector2(x + tw / 2, y + th / 2)
+			if ARENA.grow(30).has_point(center):
+				var h := _hash2(col_i + row * 31, row * 7)
+				var base := Color(0.20, 0.23, 0.33).lerp(Color(0.27, 0.30, 0.42), h)
+				if (col_i + row) % 2 == 0:
+					base = base.lightened(0.07)
+				var pts := _diamond(center, tw - 3, th - 3)
+				draw_colored_polygon(pts, base)
+				draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), Color(0.08, 0.09, 0.14, 0.8), 1.5)
+				if h > 0.86: # crack
+					draw_line(center + Vector2(-16, -4), center + Vector2(-2, 2), Color(0.08, 0.09, 0.13), 2)
+					draw_line(center + Vector2(-2, 2), center + Vector2(14, -3), Color(0.08, 0.09, 0.13), 2)
+				elif h < 0.028: # glowing rune
+					var rc := Color(0.35, 0.9, 1.05, 0.30 + 0.18 * sin(time_global * 2.5 + h * 40.0))
+					draw_arc(center, 9, 0, TAU, 18, rc, 2.5)
+					draw_line(center + Vector2(0, -9), center + Vector2(0, 9), rc, 2.5)
+			x += tw
+			col_i += 1
+		y += th * 0.5
+		row += 1
+	# center medallion
+	var c := ARENA.get_center()
+	draw_arc(c, 86, 0, TAU, 48, Color(0.45, 0.52, 0.72, 0.35), 3)
+	draw_arc(c, 64, 0, TAU, 44, Color(0.9, 0.72, 0.32, 0.28), 2.5)
+
+func _draw_walls_back() -> void:
+	var top := ARENA.position.y
+	var wall_h := 58.0
+	# back wall face + top cap
+	draw_rect(Rect2(ARENA.position.x - 16, top - wall_h, ARENA.size.x + 32, wall_h), Color(0.16, 0.18, 0.27))
+	draw_rect(Rect2(ARENA.position.x - 22, top - wall_h - 14, ARENA.size.x + 44, 16), Color(0.34, 0.38, 0.52))
+	for i in range(14):
+		var bx := ARENA.position.x + i * 84.0
+		draw_line(Vector2(bx, top - wall_h + 4), Vector2(bx, top - 4), Color(0.10, 0.11, 0.17, 0.7), 2)
+	draw_line(Vector2(ARENA.position.x - 16, top - wall_h * 0.52), Vector2(ARENA.end.x + 16, top - wall_h * 0.52), Color(0.10, 0.11, 0.17, 0.7), 2)
+	# side walls (slanted, depth)
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(ARENA.position.x - 16, top - wall_h), Vector2(ARENA.position.x - 16, ARENA.end.y),
+		Vector2(ARENA.position.x - 34, ARENA.end.y + 22), Vector2(ARENA.position.x - 34, top - wall_h + 22)]), Color(0.13, 0.15, 0.23))
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(ARENA.end.x + 16, top - wall_h), Vector2(ARENA.end.x + 16, ARENA.end.y),
+		Vector2(ARENA.end.x + 34, ARENA.end.y + 22), Vector2(ARENA.end.x + 34, top - wall_h + 22)]), Color(0.19, 0.21, 0.31))
+	# pillars + 2 torches only (clean screen)
+	for px in [ARENA.position.x + 190.0, ARENA.get_center().x, ARENA.end.x - 190.0]:
+		draw_rect(Rect2(px - 17, top - wall_h - 26, 34, wall_h + 26), Color(0.24, 0.27, 0.39))
+		draw_rect(Rect2(px - 23, top - wall_h - 38, 46, 14), Color(0.42, 0.46, 0.62))
+		draw_rect(Rect2(px - 23, top - 8, 46, 10), Color(0.36, 0.40, 0.55))
+		draw_line(Vector2(px - 6, top - wall_h - 20), Vector2(px - 6, top - 12), Color(0.14, 0.16, 0.24), 3)
+	for tx in [ARENA.position.x + 450.0, ARENA.end.x - 450.0]:
+		var tp := Vector2(tx, top - 18)
+		draw_line(tp + Vector2(0, 16), tp, Color(0.35, 0.22, 0.12), 6)
+		var flick := sin(time_global * 13.0 + tx) * 3.0
+		_glow(tp + Vector2(flick * 0.4, -14), 36, Color(1.2, 0.6, 0.2, 0.32))
+		draw_colored_polygon(PackedVector2Array([
+			tp + Vector2(-9, -2), tp + Vector2(9, -2), tp + Vector2(flick, -38)]), Color(1.35, 0.62, 0.16))
+		draw_colored_polygon(PackedVector2Array([
+			tp + Vector2(-5, -4), tp + Vector2(5, -4), tp + Vector2(flick * 0.6, -20)]), Color(1.5, 1.05, 0.4))
+
+func _draw_walls_front() -> void:
+	var bot := ARENA.end.y
+	draw_rect(Rect2(ARENA.position.x - 34, bot, ARENA.size.x + 68, 26), Color(0.22, 0.25, 0.37))
+	draw_rect(Rect2(ARENA.position.x - 34, bot, ARENA.size.x + 68, 7), Color(0.44, 0.48, 0.64))
+	for i in range(8):
+		var px := ARENA.position.x + 60.0 + i * 150.0
+		draw_rect(Rect2(px, bot - 8, 26, 34), Color(0.28, 0.31, 0.45))
+		draw_rect(Rect2(px - 3, bot - 13, 32, 8), Color(0.46, 0.50, 0.66))
+
 func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, walk: float, flash: float, alpha: float, kind: String, windup: bool) -> void:
 	if alpha <= 0.0:
 		return
+	var r := radius * 1.18
 	var col := Color(color, alpha)
 	if flash > 0.0:
-		col = Color(1, 1, 1, alpha)
-	# shadow
-	draw_ellipse_shadow(pos + Vector2(0, radius * 0.95), radius)
-	var bob := sin(walk) * 3.0
-	var body := pos + Vector2(0, bob - radius * 0.35)
+		col = Color(1.25, 1.25, 1.25, alpha)
+	var moving := absf(sin(walk)) > 0.05
+	var bob := absf(sin(walk)) * -4.0
+	var squash := 1.0 + sin(walk * 2.0) * 0.05
+	draw_colored_polygon(_diamond(pos + Vector2(0, r * 0.92), r * 2.1, r * 0.62), Color(0, 0, 0, 0.42 * alpha))
+	var body := pos + Vector2(0, bob - r * 0.52)
 	var side: Vector2 = facing.orthogonal()
-	# legs
-	var leg_swing := sin(walk) * radius * 0.45
-	draw_line(body + Vector2(0, radius * 0.55), body + side * radius * 0.4 + facing * leg_swing + Vector2(0, radius * 0.95), col.darkened(0.35), 7)
-	draw_line(body + Vector2(0, radius * 0.55), body - side * radius * 0.4 - facing * leg_swing + Vector2(0, radius * 0.95), col.darkened(0.35), 7)
-	# cloak for hero / cape for brute
-	if kind == "hero":
+	# cloak / cape behind, layered sway
+	if kind == "hero" or kind == "brute":
+		var sway := sin(time_global * 5.0 + walk) * 7.0
+		var cloak_col := Color(0.04, 0.42, 0.44, alpha) if kind == "hero" else Color(0.42, 0.10, 0.12, alpha)
 		draw_colored_polygon(PackedVector2Array([
-			body - facing * 6 + side * radius * 0.75, body - facing * 6 - side * radius * 0.75,
-			body - facing * radius * 1.7 + Vector2(sin(walk * 0.7) * 5, radius * 0.8)]), Color(0.05, 0.5, 0.48, alpha))
-	# torso
-	draw_circle(body, radius * 0.82, col)
-	draw_arc(body, radius * 0.82, 0, TAU, 28, col.darkened(0.4), 3)
-	# head
-	var head := body + Vector2(0, -radius * 0.95)
-	draw_circle(head, radius * 0.52, Color(0.96, 0.8, 0.65, alpha))
-	if kind == "mage":
-		draw_colored_polygon(PackedVector2Array([head + Vector2(-radius * 0.6, -2), head + Vector2(radius * 0.6, -2), head + Vector2(0, -radius * 1.25)]), col)
-	elif kind == "brute":
-		draw_line(head + Vector2(-radius * 0.5, -radius * 0.3), head + Vector2(-radius * 0.85, -radius * 0.75), Color(0.9, 0.85, 0.7, alpha), 6)
-		draw_line(head + Vector2(radius * 0.5, -radius * 0.3), head + Vector2(radius * 0.85, -radius * 0.75), Color(0.9, 0.85, 0.7, alpha), 6)
-	elif kind == "ranger":
-		draw_arc(head, radius * 0.58, PI, TAU, 18, col.darkened(0.15), 8)
-	else:
-		draw_arc(head, radius * 0.54, PI * 0.95, PI * 2.05, 18, col.darkened(0.2), 7)
-	# eyes toward facing
-	draw_circle(head + facing * radius * 0.28 + side * radius * 0.2, 3.2, Color(0.1, 0.1, 0.12, alpha))
-	draw_circle(head + facing * radius * 0.28 - side * radius * 0.2, 3.2, Color(0.1, 0.1, 0.12, alpha))
-	# weapon arm: raised high on windup = telegraph, no red boxes
-	var hand := body + side * radius * 0.85 + facing * radius * 0.35
+			body - facing * 4 + side * r * 0.85, body - facing * 4 - side * r * 0.85,
+			body - facing * r * 1.9 + Vector2(sway, r * 1.05),
+			body - facing * r * 1.2 + Vector2(sway * 0.5, r * 0.7)]), cloak_col)
+		draw_colored_polygon(PackedVector2Array([
+			body - facing * 2 + side * r * 0.55, body - facing * 2 - side * r * 0.55,
+			body - facing * r * 1.45 + Vector2(sway * 0.7, r * 0.85)]), cloak_col.lightened(0.22))
+	# legs with boots
+	var leg_swing := sin(walk) * r * 0.5
+	for sgn in [1.0, -1.0]:
+		var hip: Vector2 = body + side * r * 0.34 * sgn + Vector2(0, r * 0.62)
+		var foot: Vector2 = hip + facing * leg_swing * sgn + Vector2(0, r * 0.52)
+		draw_line(hip, foot, col.darkened(0.45), 9)
+		draw_circle(foot, 5.5, Color(0.16, 0.12, 0.10, alpha))
+	# torso: armored trapezoid with shading + belt + emblem
+	var tw := r * 0.92 * squash
+	var torso := PackedVector2Array([
+		body + Vector2(-tw, -r * 0.55), body + Vector2(tw, -r * 0.55),
+		body + Vector2(tw * 0.72, r * 0.78), body + Vector2(-tw * 0.72, r * 0.78)])
+	draw_colored_polygon(torso, col)
+	draw_colored_polygon(PackedVector2Array([
+		body + Vector2(0, -r * 0.55), body + Vector2(tw, -r * 0.55),
+		body + Vector2(tw * 0.72, r * 0.78), body + Vector2(0, r * 0.78)]), col.darkened(0.18))
+	draw_polyline(PackedVector2Array([torso[0], torso[1], torso[2], torso[3], torso[0]]), col.darkened(0.5), 3)
+	draw_rect(Rect2(body + Vector2(-tw * 0.78, r * 0.42), Vector2(tw * 1.56, r * 0.22)), Color(0.22, 0.16, 0.11, alpha))
+	draw_circle(body + Vector2(0, -r * 0.05), r * 0.20, Color(1.25, 1.0, 0.4, alpha) if kind == "hero" else col.lightened(0.45))
+	# shoulder pads
+	draw_circle(body + Vector2(-tw, -r * 0.5), r * 0.34, col.darkened(0.12))
+	draw_circle(body + Vector2(tw, -r * 0.5), r * 0.34, col.darkened(0.28))
+	# head + identity gear
+	var head := body + Vector2(facing.x * 3, -r * 1.08 + bob * 0.4)
+	draw_circle(head, r * 0.46, Color(0.92, 0.72, 0.55, alpha))
+	draw_arc(head, r * 0.46, 0, TAU, 24, Color(0.55, 0.38, 0.26, alpha), 2.5)
+	match kind:
+		"hero":
+			draw_arc(head + Vector2(0, -3), r * 0.48, PI * 0.95, PI * 2.05, 20, Color(0.16, 0.14, 0.20, alpha), 11)
+			draw_arc(head + Vector2(0, -1), r * 0.49, PI * 1.05, PI * 1.95, 20, Color(0.95, 0.45, 0.25, alpha), 5)
+			draw_line(head + Vector2(-r * 0.5, -r * 0.25), head + Vector2(-r * 0.95, r * 0.35 + sin(time_global * 6.0) * 4), Color(0.95, 0.45, 0.25, alpha), 7)
+		"mage":
+			draw_colored_polygon(PackedVector2Array([head + Vector2(-r * 0.78, -r * 0.12), head + Vector2(r * 0.78, -r * 0.12), head + Vector2(r * 0.16, -r * 1.5)]), col.darkened(0.1))
+			draw_circle(head + Vector2(r * 0.16, -r * 1.5), 5, Color(1.2, 0.85, 1.3, alpha))
+			draw_rect(Rect2(head + Vector2(-r * 0.82, -r * 0.2), Vector2(r * 1.64, 7)), col.darkened(0.35))
+		"brute":
+			for sgn in [1.0, -1.0]:
+				draw_colored_polygon(PackedVector2Array([
+					head + Vector2(sgn * r * 0.42, -r * 0.34), head + Vector2(sgn * r * 0.62, -r * 0.1),
+					head + Vector2(sgn * r * 0.98, -r * 0.82)]), Color(0.93, 0.87, 0.72, alpha))
+			draw_rect(Rect2(head + Vector2(-r * 0.55, -r * 0.62), Vector2(r * 1.1, r * 0.3)), Color(0.35, 0.36, 0.42, alpha))
+		"ranger":
+			draw_arc(head, r * 0.62, PI * 0.85, PI * 2.15, 20, col.darkened(0.25), 13)
+		_:
+			draw_arc(head, r * 0.57, PI * 0.92, PI * 2.08, 20, Color(0.55, 0.58, 0.66, alpha), 11)
+			draw_line(head + Vector2(0, -r * 0.58), head + Vector2(0, -r * 0.95), Color(0.9, 0.3, 0.28, alpha), 6)
+	# eyes (angry for enemies)
+	var eye_col := Color(0.08, 0.08, 0.10, alpha)
+	if kind != "hero":
+		eye_col = Color(1.25, 0.3, 0.22, alpha)
+	draw_circle(head + facing * r * 0.30 + side * r * 0.22, 3.6, eye_col)
+	draw_circle(head + facing * r * 0.30 - side * r * 0.22, 3.6, eye_col)
+	# weapon arm: windup raised + ground crack telegraph (no red boxes)
+	var hand: Vector2 = body + side * r * 0.95 + facing * r * 0.4 + Vector2(0, r * 0.30)
 	if windup:
-		hand = body + Vector2(0, -radius * 1.55) + side * radius * 0.4
-		draw_circle(body, radius * 1.25, Color(1, 0.85, 0.3, 0.16 * alpha))
-	draw_line(body + side * radius * 0.55, hand, col.darkened(0.2), 7)
-	var tip := hand + (facing if not windup else Vector2(0.4, -1).normalized()) * radius * 1.25
-	draw_line(hand, tip, Color(0.88, 0.9, 0.95, alpha), 5)
-	draw_line(body - side * radius * 0.55, body - side * radius * 1.0 + facing * radius * 0.2, col.darkened(0.2), 7)
+		hand = body + Vector2(side.x * r * 0.5, -r * 1.75)
+		_glow(body, r * 1.7, Color(1.2, 0.85, 0.3, 0.20 * alpha))
+		for i in range(5):
+			var a := TAU * float(i) / 5.0 + 0.4
+			draw_line(pos + Vector2(cos(a), sin(a) * 0.5) * r * 0.7,
+				pos + Vector2(cos(a), sin(a) * 0.5) * r * 1.45, Color(0.05, 0.04, 0.03, 0.75 * alpha), 3.5)
+		draw_string(font, head + Vector2(-6, -r * 1.15), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(1.3, 0.85, 0.3, alpha))
+	draw_line(body + Vector2(tw * 0.9, -r * 0.45), hand, col.darkened(0.25), 9)
+	var wdir := facing.rotated(0.38) if not windup else Vector2(0.45, -1).normalized()
+	var tip := hand + wdir * r * 1.28
+	match kind:
+		"ranger":
+			draw_arc(hand + facing * 8, r * 0.95, facing.angle() - 1.25, facing.angle() + 1.25, 22, Color(0.45, 0.30, 0.16, alpha), 6)
+			var b1 := hand + facing * 8 + Vector2(cos(facing.angle() - 1.25), sin(facing.angle() - 1.25)) * r * 0.95
+			var b2 := hand + facing * 8 + Vector2(cos(facing.angle() + 1.25), sin(facing.angle() + 1.25)) * r * 0.95
+			draw_line(b1, b2, Color(0.9, 0.9, 0.92, alpha), 2)
+		"mage":
+			draw_line(hand + Vector2(0, r * 0.5), tip, Color(0.4, 0.26, 0.15, alpha), 6)
+			_glow(tip, 30, Color(1.05, 0.5, 1.3, 0.4 * alpha))
+			draw_circle(tip, 8, Color(1.2, 0.65, 1.4, alpha))
+		_:
+			# blade: filled tapered polygon + bright edge
+			var perp := wdir.orthogonal()
+			draw_colored_polygon(PackedVector2Array([
+				hand + perp * 7, hand - perp * 7, tip - perp * 2, tip + wdir * 14]), Color(0.42, 0.54, 0.72, alpha))
+			draw_line(hand, tip + wdir * 10, Color(1.25, 1.3, 1.4, alpha), 2.5)
+			draw_line(hand + perp * 10, hand - perp * 10, Color(0.85, 0.65, 0.25, alpha), 5)
+	draw_line(body + Vector2(-tw * 0.9, -r * 0.45), body + Vector2(-tw * 1.25, r * 0.25), col.darkened(0.3), 9)
 
-func draw_ellipse_shadow(pos: Vector2, radius: float) -> void:
-	var pts := PackedVector2Array()
-	for i in range(20):
-		var a := TAU * float(i) / 20.0
-		pts.append(pos + Vector2(cos(a) * radius * 0.95, sin(a) * radius * 0.32))
-	draw_colored_polygon(pts, Color(0, 0, 0, 0.35))
 
 func text(t: String, pos: Vector2, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
 	draw_string(font, pos, t, align, -1, size, color)
@@ -1052,6 +1317,10 @@ func center_text(t: String, y: float, size: int, color: Color) -> void:
 func draw_hud() -> void:
 	if state == "title":
 		return
+	draw_rect(Rect2(18, 14, 520, 64), Color(0.03, 0.04, 0.08, 0.72))
+	draw_rect(Rect2(18, 14, 520, 64), Color(0.35, 0.42, 0.60, 0.8), false, 2)
+	draw_rect(Rect2(958, 14, 304, 104), Color(0.03, 0.04, 0.08, 0.72))
+	draw_rect(Rect2(958, 14, 304, 104), Color(0.35, 0.42, 0.60, 0.8), false, 2)
 	# HP bar
 	draw_rect(Rect2(28, 24, 300, 24), Color(0, 0, 0, 0.6))
 	draw_rect(Rect2(30, 26, 296 * clampf(player.hp / player.max_hp, 0, 1), 20), Color(0.35, 0.9, 0.45))
@@ -1076,6 +1345,13 @@ func draw_hud() -> void:
 	for i in range(TUNE.rooms_per_floor):
 		var c := Color(0.4, 0.95, 0.6) if i + 1 < room_num else (Color(1, 0.85, 0.3) if i + 1 == room_num else Color(0.3, 0.33, 0.4))
 		draw_rect(Rect2(980 + i * 44, 86, 36, 22), c)
+	# boss HP bar
+	for e in enemies:
+		if e.kind == "brute" and not e.dead and state == "play":
+			draw_rect(Rect2(390, 86, 500, 26), Color(0, 0, 0, 0.65))
+			draw_rect(Rect2(393, 89, 494 * clampf(e.hp / e.max_hp, 0, 1), 20), Color(1.15, 0.42, 0.16))
+			draw_rect(Rect2(390, 86, 500, 26), Color(1.2, 0.7, 0.3), false, 2.5)
+			draw_string(font, Vector2(390, 80), "BRUTE KING", HORIZONTAL_ALIGNMENT_CENTER, 500, 20, Color(1.2, 0.78, 0.4))
 	# cooldown pips
 	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q pull", player.q_cd]]
 	for i in range(cds.size()):
@@ -1090,8 +1366,9 @@ func panel() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.03, 0.04, 0.07, 0.82))
 
 func draw_title() -> void:
-	panel()
-	center_text("ARENA BRAWLER", 210, 84, Color(0.35, 0.95, 0.88))
+	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.02, 0.03, 0.06, 0.55))
+	center_text("ARENA BRAWLER", 216, 84, Color(0.05, 0.25, 0.30, 0.9))
+	center_text("ARENA BRAWLER", 210, 84, Color(0.45, 1.15, 1.05))
 	center_text(VERSION + " · Godot 4", 262, 28, Color(1, 0.85, 0.35))
 	draw_fighter(Vector2(W / 2, 400), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
 	center_text("WASD move · Mouse aim · Click combo", 520, 26, Color.WHITE)
@@ -1116,7 +1393,9 @@ func draw_blessing() -> void:
 		var r := blessing_card_rect(i)
 		draw_rect(r, Color(0.1, 0.12, 0.18))
 		draw_rect(r, b.color, false, 5)
+		_glow(r.get_center() + Vector2(0, -42), 58, Color(b.color.r, b.color.g, b.color.b, 0.35))
 		draw_circle(r.get_center() + Vector2(0, -42), 36, b.color)
+		_draw_blessing_icon(b.id, r.get_center() + Vector2(0, -42))
 		draw_string(font, Vector2(r.position.x, r.position.y + 140), "%d  %s" % [i + 1, b.name], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 32, Color.WHITE)
 		draw_string(font, Vector2(r.position.x, r.position.y + 182), b.desc, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 21, Color(0.85, 0.9, 1))
 
@@ -1253,4 +1532,113 @@ func run_smoke_tests() -> void:
 	check.call("EX blocked on cooldown even refilled", not try_ex("q") and player.tempest == 100.0)
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
+	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
+	check.call("visual overhaul version", VERSION == "ALPHA v0.4-godot")
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
+
+
+func _draw_blessing_icon(id: String, c: Vector2) -> void:
+	match id:
+		"mountain":
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-24, 16), c + Vector2(0, -22), c + Vector2(24, 16)]), Color.WHITE)
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-8, -8), c + Vector2(0, -22), c + Vector2(8, -8)]), Color(0.75, 0.88, 1))
+		"river":
+			for i in range(3):
+				draw_arc(c + Vector2(0, -12 + i * 13), 20, 0.15 * PI, 0.85 * PI, 18, Color.WHITE, 5)
+		"fire":
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-15, 18), c + Vector2(-4, -6), c + Vector2(3, -26), c + Vector2(10, -4), c + Vector2(16, 18)]), Color(1.3, 0.75, 0.25))
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-7, 18), c + Vector2(0, -8), c + Vector2(8, 18)]), Color(1.4, 1.1, 0.45))
+		"tech":
+			draw_colored_polygon(PackedVector2Array([c + Vector2(4, -26), c + Vector2(-13, 4), c + Vector2(-1, 4), c + Vector2(-5, 26), c + Vector2(14, -5), c + Vector2(1, -5)]), Color.WHITE)
+
+# ---------- screenshot proof: godot -- --shots=/abs/dir ----------
+func _snap(name: String) -> void:
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var path := shot_dir.path_join(name)
+	img.save_png(path)
+	print("SHOT saved ", path, " ", img.get_size())
+
+func _stage_enemy(kind: String, pos: Vector2, windup: bool = false) -> void:
+	spawn_enemy(kind, pos)
+	var e: Dictionary = enemies[enemies.size() - 1]
+	e.walk = 1.2
+	if windup:
+		e.state = "windup"
+		e.timer = 9.0
+
+func _run_screenshots() -> void:
+	DirAccess.make_dir_recursive_absolute(shot_dir)
+	aim_override = Vector2(1, -0.25).normalized()
+	state = "title"
+	floor_num = 2
+	room_num = 2
+	gen_room()
+	fade_t = 0.0
+	enemies.clear()
+	crates.clear()
+	lava_rects.clear()
+	chest = {}
+	await get_tree().create_timer(0.7).timeout
+	await _snap("title.png")
+	# mid-fight: combo slash, mixed enemies, lava, particles
+	start_run()
+	floor_num = 2
+	room_num = 2
+	gen_room()
+	fade_t = 0.0
+	enemies.clear()
+	player.pos = Vector2(560, 400)
+	player.walk = 2.2
+	player.tempest = 82.0
+	player.hp = 78.0
+	_stage_enemy("warrior", Vector2(680, 360), true)
+	_stage_enemy("warrior", Vector2(760, 470))
+	_stage_enemy("ranger", Vector2(940, 300))
+	_stage_enemy("mage", Vector2(880, 520))
+	lava_rects = [Rect2(300, 500, 190, 84), Rect2(950, 180, 160, 76)]
+	slashes.append({"pos": player.pos, "dir": aim_override, "t": 0.16, "finisher": true})
+	projectiles.append({"pos": Vector2(820, 470), "vel": Vector2(-300, -40), "magic": true, "friendly": false, "damage": 10.0, "t": 2.0, "kind": "mage"})
+	spawn_particles(Vector2(680, 340), Color(1, 0.6, 0.2), 26, 320.0)
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.22).timeout
+	await _snap("fight.png")
+	# EX firing at full meter
+	player.tempest = 100.0
+	player.ex_cd = 0.0
+	enemies[1].pos = player.pos + aim_override * 95.0
+	try_ex("click")
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.14).timeout
+	await _snap("ex.png")
+	# boss room + banner + HP bar
+	floor_num = 5
+	room_num = 3
+	gen_room()
+	fade_t = 0.0
+	player.pos = Vector2(430, 410)
+	player.tempest = 64.0
+	player.hp = 88.0
+	for e in enemies:
+		if e.kind == "brute":
+			e.pos = Vector2(830, 380)
+			e.hp = e.max_hp * 0.72
+			e.state = "windup"
+			e.timer = 9.0
+	lava_rects = [Rect2(180, 520, 170, 76)]
+	crates = crates.slice(0, 2)
+	boss_banner_t = 2.0
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.3).timeout
+	await _snap("boss-or-shop.png")
+	# shop cards extra
+	state = "shop"
+	coins = 86
+	await get_tree().create_timer(0.3).timeout
+	await _snap("shop.png")
+	print("SHOTS DONE")
+	get_tree().quit()

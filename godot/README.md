@@ -1,4 +1,4 @@
-# Arena Brawler — Godot 4 port (ALPHA v0.3-godot)
+# Arena Brawler — Godot 4 port (ALPHA v0.4-godot visual overhaul)
 
 Top-down action roguelite, PC-first. Web version stays live at
 https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
@@ -27,5 +27,9 @@ A Web preset is included too (`build/web/index.html`).
 ## Status
 Done: core combat, dungeon rooms, lava, crates/chest/key, blessings,
 rest-stop shop, Brute boss, synthesized layered sound, death recap, local scores.
+v0.4 visuals: isometric diamond dungeon, walls/pillars/torches, real 2D lights +
+bloom, animated lava shader, GPU particles, articulated fighters, boss banner/HP bar.
+Screenshot proof in `screenshots/` (title/fight/ex/boss-or-shop/shop).
+Regenerate: `godot --path . --resolution 1280x720 -- --shots=/abs/dir`
 Not done yet: hub upgrades, Storm Warden, online leaderboard, controller,
 more EX polish.
