@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler — Godot 4 port, ALPHA v0.6-godot: Vesper Thorn boss joins Brute King.
+## Arena Brawler — Godot 4 port, ALPHA v0.7-godot: BOSS TEST title buttons.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.6-godot"
+const VERSION := "ALPHA v0.7-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -97,6 +97,8 @@ var cracks: Array = []
 var bone_spikes: Array = [] # {pos,t,active,hit} crack telegraph -> eruption
 var scream_rings: Array = [] # {pos,r,t,hit} phase-2 shockwave
 var boss_name := "BRUTE KING"
+var test_mode := false # BOSS TEST: jump to boss, no score saved
+var title_note := ""
 var boss_color := Color(1.25, 0.72, 0.3)
 var shot_dir := ""
 var sounds := {}
@@ -131,6 +133,8 @@ func reset_player() -> void:
 
 func start_run() -> void:
 	play_sound("click")
+	test_mode = false
+	title_note = ""
 	floor_num = 1
 	room_num = 1
 	coins = 0
@@ -143,6 +147,37 @@ func start_run() -> void:
 	gen_room()
 	state = "play"
 	show_message("Floor 1 — clear the room!")
+
+func title_button_rect(i: int) -> Rect2:
+	return Rect2(190 + i * 310, 548, 280, 72)
+
+func start_boss_test(kind: String) -> void:
+	play_sound("click")
+	test_mode = true
+	title_note = ""
+	floor_num = 10 if kind == "thorn" else 5
+	room_num = TUNE.rooms_per_floor
+	coins = 60
+	kills = 0
+	run_time = 0.0
+	blessings_owned = ["fire"]
+	damage_bonus = 0.0
+	cursed_used = false
+	reset_player()
+	player.tempest = TUNE.tempest_max # EX testable right away
+	gen_room()
+	state = "play"
+	show_message("BOSS TEST — %s · full Tempest · no score" % boss_name)
+
+func back_to_title(note: String) -> void:
+	test_mode = false
+	title_note = note
+	state = "title"
+	enemies.clear()
+	projectiles.clear()
+	bone_spikes.clear()
+	scream_rings.clear()
+	play_sound("click")
 
 func show_message(t: String) -> void:
 	message = t
@@ -249,7 +284,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			else: try_cleave()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if state == "title":
-			start_run()
+			if title_button_rect(1).has_point(event.position):
+				start_boss_test("thorn")
+			elif title_button_rect(2).has_point(event.position):
+				start_boss_test("brute")
+			else:
+				start_run()
 		elif state == "play":
 			if shift_held(): try_ex("click")
 			else: try_attack()
@@ -258,7 +298,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif state == "shop":
 			shop_click(event.position)
 		elif state == "dead":
-			start_run()
+			if test_mode:
+				back_to_title("Boss test over — no score saved.")
+			else:
+				start_run()
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE, KEY_P:
@@ -267,8 +310,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif state == "pause":
 					state = "play"
 			KEY_ENTER, KEY_KP_ENTER:
-				if state == "title" or state == "dead":
+				if state == "dead" and test_mode:
+					back_to_title("Boss test over — no score saved.")
+				elif state == "title" or state == "dead":
 					start_run()
+			KEY_B:
+				if state == "title":
+					start_boss_test("thorn")
+			KEY_G:
+				if state == "title":
+					start_boss_test("brute")
 			KEY_E:
 				if state == "play":
 					if shift_held(): try_ex("parry")
@@ -306,7 +357,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					leave_shop()
 
 func copy_feedback() -> void:
-	var text := "Arena Brawler %s feedback: floor %d, kills %d, time %ds. Fun/Meh/Boring: " % [VERSION, floor_num, kills, int(run_time)]
+	var text := "Arena Brawler %s%s feedback: floor %d, kills %d, time %ds. Fun/Meh/Boring: " % [VERSION, " BOSS TEST" if test_mode else "", floor_num, kills, int(run_time)]
 	DisplayServer.clipboard_set(text)
 	show_message("Feedback copied — paste it to Jose!")
 
@@ -662,7 +713,8 @@ func update_player(delta: float) -> void:
 		player.cleave_t -= delta
 		if player.cleave_t <= 0.0:
 			_cleave_strike()
-	player.tempest = maxf(0.0, player.tempest - TUNE.tempest_decay * delta)
+	if not test_mode: # boss test holds full Tempest so EX stays testable
+		player.tempest = maxf(0.0, player.tempest - TUNE.tempest_decay * delta)
 	if player.q_t <= 0.0:
 		player.aim = aim_dir()
 	if player.q_t > 0.0:
@@ -744,6 +796,9 @@ func in_lava(pos: Vector2) -> bool:
 	return false
 
 func next_room() -> void:
+	if test_mode:
+		back_to_title("Boss test clear! No score saved.")
+		return
 	if room_num < TUNE.rooms_per_floor:
 		room_num += 1
 		gen_room()
@@ -1187,6 +1242,8 @@ func update_fx(delta: float) -> void:
 
 # ---------- scores ----------
 func save_score() -> void:
+	if test_mode:
+		return # boss test never pollutes leaderboard
 	scores.append({"floor": floor_num, "kills": kills, "time": int(run_time)})
 	scores.sort_custom(func(a, b): return a.floor * 1000 + a.kills > b.floor * 1000 + b.kills)
 	scores = scores.slice(0, 10)
@@ -1958,7 +2015,7 @@ func draw_hud() -> void:
 	elif player.ex_cd > 0.0:
 		ex_label = "EX cooldown %ds" % int(ceil(player.ex_cd))
 	text(ex_label, Vector2(338, 67), 18, tcol if full and player.ex_cd <= 0.0 else Color(0.55, 0.58, 0.65))
-	text("Floor %d · Room %d/%d" % [floor_num, room_num, TUNE.rooms_per_floor], Vector2(980, 42), 24, Color.WHITE)
+	text("%sFloor %d · Room %d/%d" % ["TEST · " if test_mode else "", floor_num, room_num, TUNE.rooms_per_floor], Vector2(980, 42), 24, Color(1, 0.85, 0.35) if test_mode else Color.WHITE)
 	text("Coins %d%s" % [coins, "  KEY" if has_key else ""], Vector2(980, 72), 21, Color(1, 0.85, 0.35))
 	# room pips minimap
 	for i in range(TUNE.rooms_per_floor):
@@ -1990,15 +2047,30 @@ func panel() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.03, 0.04, 0.07, 0.82))
 
 func draw_title() -> void:
-	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.02, 0.03, 0.06, 0.55))
-	center_text("ARENA BRAWLER", 216, 84, Color(0.05, 0.25, 0.30, 0.9))
-	center_text("ARENA BRAWLER", 210, 84, Color(0.45, 1.15, 1.05))
-	center_text(VERSION + " · Godot 4", 262, 28, Color(1, 0.85, 0.35))
-	draw_fighter(Vector2(W / 2, 400), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
-	center_text("WASD move · Mouse aim · Click combo", 520, 26, Color.WHITE)
-	center_text("E parry · SPACE dash · Q vacuum · RMB cleave · R Tempest", 552, 26, Color(0.8, 0.87, 1))
-	center_text("SHIFT + move = EX super (full Tempest only!)", 588, 24, Color(1, 0.85, 0.35))
-	center_text("Click or ENTER to fight", 640, 34, Color(0.55, 1, 0.65))
+	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.02, 0.03, 0.06, 0.62))
+	center_text("ARENA BRAWLER", 156, 84, Color(0.05, 0.25, 0.30, 0.9))
+	center_text("ARENA BRAWLER", 150, 84, Color(0.45, 1.15, 1.05))
+	# big version pill — Jose must see which build this is at a glance
+	var pill := Rect2(W / 2 - 240, 178, 480, 52)
+	draw_rect(pill, Color(0.35, 0.22, 0.03, 0.92))
+	draw_rect(pill, Color(1, 0.82, 0.25), false, 4)
+	draw_string(font, Vector2(pill.position.x, pill.position.y + 38), VERSION + " · Godot 4", HORIZONTAL_ALIGNMENT_CENTER, pill.size.x, 34, Color(1, 0.9, 0.45))
+	draw_fighter(Vector2(W / 2, 330), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
+	center_text("WASD move · Mouse aim · Click combo", 440, 26, Color.WHITE)
+	center_text("E parry · SPACE dash · Q vacuum · RMB cleave · R Tempest", 472, 26, Color(0.8, 0.87, 1))
+	center_text("SHIFT + move = EX super (full Tempest only!)", 504, 24, Color(1, 0.85, 0.35))
+	if title_note != "":
+		center_text(title_note, 536, 22, Color(0.55, 1, 0.65))
+	var labels := [["▶  START RUN", "ENTER", Color(0.18, 0.55, 0.30)], ["⚔ BOSS TEST: VESPER", "B · floor 10 · no score", Color(0.45, 0.22, 0.62)], ["⚔ BOSS TEST: BRUTE", "G · floor 5 · no score", Color(0.62, 0.34, 0.10)]]
+	var mouse := get_global_mouse_position()
+	for i in range(3):
+		var r := title_button_rect(i)
+		var hot: bool = r.has_point(mouse)
+		draw_rect(r, labels[i][2].lightened(0.35) if hot else labels[i][2])
+		draw_rect(r, Color(1, 0.9, 0.45) if hot else Color(1, 1, 1, 0.55), false, 4 if hot else 2)
+		draw_string(font, Vector2(r.position.x, r.position.y + 34), labels[i][0], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 25, Color.WHITE)
+		draw_string(font, Vector2(r.position.x, r.position.y + 60), labels[i][1], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, Color(1, 0.92, 0.7))
+	center_text("Boss test: full HP + full Tempest + FIRE blessing", 662, 20, Color(0.75, 0.82, 0.95))
 
 func draw_pause() -> void:
 	panel()
@@ -2059,7 +2131,7 @@ func draw_dead() -> void:
 	center_text("BEST RUNS", 430, 26, Color(1, 0.85, 0.35))
 	for i in range(mini(scores.size(), 5)):
 		center_text("%d. Floor %d · %d kills · %ds" % [i + 1, scores[i].floor, scores[i].kills, scores[i].time], 468 + i * 32, 22, Color.WHITE)
-	center_text("Click / ENTER retry · F copy feedback", 668, 26, Color(0.55, 1, 0.65))
+	center_text("BOSS TEST — no score saved · Click / ENTER back to title" if test_mode else "Click / ENTER retry · F copy feedback", 668, 26, Color(0.55, 1, 0.65))
 
 # ---------- smoke tests: godot --headless -- --smoke ----------
 func run_smoke_tests() -> void:
@@ -2159,7 +2231,7 @@ func run_smoke_tests() -> void:
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
 	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
-	check.call("thorn boss version", VERSION == "ALPHA v0.6-godot")
+	check.call("boss test version", VERSION == "ALPHA v0.7-godot")
 	# --- Q vacuum vs dash ghosts vs E shield vs RMB cleave: three+ silhouettes ---
 	floor_num = 1
 	room_num = 1
@@ -2261,6 +2333,29 @@ func run_smoke_tests() -> void:
 	var rings0 := scream_rings.size()
 	damage_enemy(thorn, 5.0, Vector2.ZERO)
 	check.call("phase 2 does not retrigger", scream_rings.size() == rings0)
+	# --- BOSS TEST title jump: floor 10 thorn, no score, normal start clean ---
+	var scores0 := scores.size()
+	start_boss_test("thorn")
+	var test_thorn := false
+	for en in enemies:
+		if en.kind == "thorn":
+			test_thorn = true
+	check.call("boss test jumps to floor 10 Vesper Thorn", test_mode and floor_num == 10 and room_num == 3 and test_thorn and state == "play")
+	check.call("boss test loadout full HP + full Tempest", player.hp == player.max_hp and player.tempest == TUNE.tempest_max and coins == 60)
+	player.hp = 1.0
+	player.dash_t = 0.0
+	damage_player(50.0, "Vesper Thorn")
+	check.call("boss test death saves no score", state == "dead" and scores.size() == scores0)
+	back_to_title("test")
+	check.call("boss test returns to title clean", state == "title" and not test_mode)
+	start_boss_test("brute")
+	var test_brute := false
+	for en in enemies:
+		if en.kind == "brute":
+			test_brute = true
+	check.call("boss test brute jumps to floor 5", test_mode and floor_num == 5 and test_brute)
+	start_run()
+	check.call("normal start still floor 1, no test mode", floor_num == 1 and room_num == 1 and not test_mode and state == "play")
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
 
 
@@ -2504,5 +2599,29 @@ func _run_screenshots() -> void:
 	player.hp = 88.0
 	await get_tree().create_timer(0.20).timeout
 	await _snap("thorn-phase2.png")
+	# BOSS TEST via the title-button path (same call the button makes)
+	boss_banner_t = 0.0
+	projectiles.clear()
+	particles.clear()
+	bone_spikes.clear()
+	scream_rings.clear()
+	start_boss_test("thorn")
+	fade_t = 0.0
+	crates = crates.slice(0, 2)
+	lava_rects = [Rect2(190, 520, 170, 76)]
+	player.pos = Vector2(430, 420)
+	for en in enemies:
+		if en.kind == "thorn":
+			en.pos = Vector2(850, 370)
+			en.state = "thorn_windup"
+			en.attack_kind = "spikes"
+			en.timer = 9.0
+			start_bone_spikes(en, true)
+		elif en.kind == "warrior":
+			en.pos = Vector2(700, 520)
+		else:
+			en.pos = Vector2(980, 500)
+	await get_tree().create_timer(0.42).timeout
+	await _snap("boss-test.png")
 	print("SHOTS DONE")
 	get_tree().quit()
