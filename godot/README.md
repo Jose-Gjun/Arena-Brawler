@@ -1,4 +1,4 @@
-# Arena Brawler — Godot 4 port (ALPHA v0.4-godot visual overhaul)
+# Arena Brawler — Godot 4 port (ALPHA v0.5-godot ability silhouettes)
 
 Top-down action roguelite, PC-first. Web version stays live at
 https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
@@ -10,9 +10,12 @@ https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
 
 ## Controls
 - WASD move, mouse aim, left-click 4-hit combo
-- E parry (reflect magic, break wooden arrows), SPACE dash (i-frames)
-- Q pull, R Tempest spin when meter is full, ESC pause, M mute, +/- volume
-- SHIFT + Click/E/Q/R = EX super move: FULL Tempest only, spends whole meter, 12s cooldown
+- E parry: directional shield arc (reflect magic blue, break wooden arrows)
+- SPACE dash: ghost-trail burst, i-frames
+- Q vacuum: hero roots, enemies spiral in and gather, rising suck sound
+- RMB cleave: slow wind-up, wide heavy arc, big knockback, ground cracks
+- R Tempest spin when meter is full, ESC pause, M mute, +/- volume
+- SHIFT + Click/E/Q/R/RMB = EX super move: FULL Tempest only, spends whole meter, 12s cooldown
 - F in pause/death copies feedback text
 
 ## Export Windows .exe
@@ -29,7 +32,7 @@ Done: core combat, dungeon rooms, lava, crates/chest/key, blessings,
 rest-stop shop, Brute boss, synthesized layered sound, death recap, local scores.
 v0.4 visuals: isometric diamond dungeon, walls/pillars/torches, real 2D lights +
 bloom, animated lava shader, GPU particles, articulated fighters, boss banner/HP bar.
-Screenshot proof in `screenshots/` (title/fight/ex/boss-or-shop/shop).
+Screenshot proof in `screenshots/` (title/fight/ex/boss-or-shop/shop/q-vortex/dash-ghost/e-parry/rmb-cleave).
 Regenerate: `godot --path . --resolution 1280x720 -- --shots=/abs/dir`
 Not done yet: hub upgrades, Storm Warden, online leaderboard, controller,
 more EX polish.

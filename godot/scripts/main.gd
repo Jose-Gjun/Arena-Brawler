@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler — Godot 4 port, ALPHA v0.4-godot visual overhaul.
+## Arena Brawler — Godot 4 port, ALPHA v0.5-godot: E shield arc / Q vacuum / dash ghosts.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.4-godot"
+const VERSION := "ALPHA v0.5-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -13,11 +13,13 @@ const TUNE := {
 	"combo_arc": 1.9, "attack_cooldown": 0.32, "lunge": 260.0,
 	"dash_speed": 820.0, "dash_time": 0.16, "dash_cooldown": 0.9,
 	"parry_window": 0.28, "parry_cooldown": 0.7, "parry_heal": 4.0,
-	"q_range": 300.0, "q_cooldown": 4.0, "r_damage": 34.0, "r_range": 170.0,
+	"q_range": 300.0, "q_cooldown": 4.0, "q_time": 0.45, "q_stagger": 0.55, "r_damage": 34.0, "r_range": 170.0,
 	"tempest_max": 100.0, "tempest_per_hit": 7.0, "tempest_decay": 4.0,
 	"lava_damage": 6.0, "lava_tick": 0.8, "rooms_per_floor": 3,
 	"attacker_cap": 2, "shop_heal_cost": 20, "shop_relic_cost": 35,
 	"shop_reroll_cost": 15,
+	"cleave_damage": 30.0, "cleave_range": 122.0, "cleave_arc": 2.7,
+	"cleave_cooldown": 1.6, "cleave_windup": 0.22, "cleave_knockback": 780.0,
 	"ex_cost": 100.0, "ex_cooldown": 12.0, "ex_click_damage": 38.0,
 	"ex_q_range": 460.0, "ex_q_stun": 1.6, "ex_r_damage": 55.0, "ex_r_range": 260.0,
 }
@@ -77,6 +79,16 @@ var fade_t := 0.0
 var dmg_dir := Vector2.ZERO
 var dmg_dir_t := 0.0
 var aim_override := Vector2.ZERO
+var ghosts: Array = []
+var wind_streaks: Array = []
+var heal_sparkles: Array = []
+var cam_kick := 0.0
+var parry_flash_t := 0.0
+var parry_flash_dir := Vector2.RIGHT
+var q_gathered: Array = []
+var q_thumped := true
+var ghost_timer := 0.0
+var cracks: Array = []
 var shot_dir := ""
 var sounds := {}
 
@@ -105,6 +117,7 @@ func reset_player() -> void:
 		"attack_cd": 0.0, "dash_cd": 0.0, "dash_t": 0.0, "parry_cd": 0.0,
 		"parry_t": 0.0, "q_cd": 0.0, "tempest": 0.0, "hurt_flash": 0.0,
 		"lava_t": 0.0, "walk": 0.0, "swing_t": 0.0, "ex_cd": 0.0, "meter_shake": 0.0,
+		"q_t": 0.0, "dash_dir": Vector2.RIGHT, "cleave_cd": 0.0, "cleave_t": 0.0, "cleave_dir": Vector2.RIGHT,
 	}
 
 func start_run() -> void:
@@ -193,6 +206,7 @@ func spawn_enemy(kind: String, pos: Vector2) -> void:
 		"state": "chase", "timer": rng.randf_range(0.2, 0.9), "flash": 0.0,
 		"slow_t": 0.0, "lava_t": 0.0, "walk": rng.randf() * 6.0, "dead": false,
 		"fade": 1.0, "strafe_dir": 1.0 if rng.randf() > 0.5 else -1.0,
+		"stagger_t": 0.0, "spiral_t": 0.0, "gather_off": Vector2.ZERO,
 	})
 
 func room_cleared() -> bool:
@@ -204,6 +218,10 @@ func room_cleared() -> bool:
 # ---------- input ----------
 # Shift = EX super moves (Jose pick): FULL Tempest only, spends whole meter + cooldown. Rare, special.
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		if state == "play":
+			if shift_held(): try_ex("click") # Shift+RMB = EX cleave, full Tempest only
+			else: try_cleave()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if state == "title":
 			start_run()
@@ -275,7 +293,7 @@ func aim_dir() -> Vector2:
 	return d.normalized() if d.length() > 4.0 else player.aim
 
 func try_attack() -> void:
-	if player.attack_cd > 0.0 or player.dash_t > 0.0:
+	if player.attack_cd > 0.0 or player.dash_t > 0.0 or player.q_t > 0.0:
 		return
 	player.aim = aim_dir()
 	player.attack_cd = TUNE.attack_cooldown
@@ -306,6 +324,41 @@ func try_attack() -> void:
 		if step == 3 and "fire" in blessings_owned:
 			explode(player.pos + player.aim * 80.0, 120.0, 18.0)
 
+func try_cleave() -> void:
+	# RMB heavy cleave: slow wind-up, then one wide arc. Not spammy.
+	if player.cleave_cd > 0.0 or player.q_t > 0.0 or player.dash_t > 0.0 or player.cleave_t > 0.0:
+		return
+	player.cleave_cd = TUNE.cleave_cooldown
+	player.cleave_t = TUNE.cleave_windup
+	player.cleave_dir = aim_dir()
+	player.aim = player.cleave_dir
+	player.vel *= 0.25 # brief slow while winding up
+	play_sound("cleave_wind")
+
+func _cleave_strike() -> void:
+	var dir: Vector2 = player.cleave_dir
+	slashes.append({"pos": player.pos, "dir": dir, "t": 0.30, "finisher": true, "wide": true})
+	play_sound("cleave", "thump") # deep falling whoosh + thud
+	shake = maxf(shake, 8.0)
+	hitstop = maxf(hitstop, 0.05)
+	cracks.append({"pos": player.pos + dir * 78.0, "dir": dir, "t": 0.7})
+	spawn_particles(player.pos + dir * 84.0, Color(0.82, 0.72, 0.55), 30, 340.0)
+	for e in enemies:
+		if e.dead:
+			continue
+		var to_e: Vector2 = e.pos - player.pos
+		if to_e.length() <= TUNE.cleave_range + e.radius and absf(dir.angle_to(to_e.normalized())) <= TUNE.cleave_arc * 0.5:
+			e.spiral_t = 0.0 # gather-break: shatters grouping / charges
+			e.state = "recover"
+			e.timer = maxf(e.timer, 0.4)
+			e.stagger_t = maxf(e.stagger_t, 0.35)
+			damage_enemy(e, TUNE.cleave_damage + damage_bonus, dir * TUNE.cleave_knockback)
+	for c in crates:
+		if not c.dead and player.pos.distance_to(c.pos) <= TUNE.cleave_range + 18.0:
+			c.hp -= TUNE.cleave_damage
+			if c.hp <= 0.0:
+				break_crate(c)
+
 func explode(at: Vector2, radius: float, dmg: float) -> void:
 	spawn_particles(at, Color(1, 0.55, 0.15), 26, 320.0)
 	play_sound("boom")
@@ -315,7 +368,7 @@ func explode(at: Vector2, radius: float, dmg: float) -> void:
 			damage_enemy(e, dmg, (e.pos - at).normalized() * 380.0)
 
 func try_parry() -> void:
-	if player.parry_cd > 0.0:
+	if player.parry_cd > 0.0 or player.q_t > 0.0:
 		return
 	player.parry_cd = TUNE.parry_cooldown
 	player.parry_t = TUNE.parry_window
@@ -328,36 +381,69 @@ func try_parry() -> void:
 func on_parry_success() -> void:
 	player.hp = minf(player.max_hp, player.hp + TUNE.parry_heal)
 	player.tempest = minf(TUNE.tempest_max, player.tempest + 12.0)
+	parry_flash_t = 0.24
+	parry_flash_dir = player.aim
 	play_sound("parry", "clang")
-	spawn_particles(player.pos, Color(0.5, 0.9, 1), 16, 260.0)
+	spawn_particles(player.pos + player.aim * 52.0, Color(0.6, 1.05, 1.3), 18, 300.0)
+	for i in range(7):
+		heal_sparkles.append({"pos": player.pos + Vector2(rng.randf_range(-26, 26), rng.randf_range(-6, 18)),
+			"t": rng.randf_range(0.45, 0.8), "vel": Vector2(rng.randf_range(-14, 14), rng.randf_range(-78, -48))})
 	if "mountain" in blessings_owned:
 		for e in enemies:
 			if not e.dead and e.pos.distance_to(player.pos) <= 150.0 + e.radius:
 				damage_enemy(e, 10.0, (e.pos - player.pos).normalized() * 460.0)
 
 func try_dash() -> void:
-	if player.dash_cd > 0.0:
+	if player.dash_cd > 0.0 or player.q_t > 0.0:
 		return
 	var move := input_dir()
+	player.dash_dir = move if move != Vector2.ZERO else aim_dir()
+	player.aim = player.dash_dir
 	player.dash_t = TUNE.dash_time
 	player.dash_cd = TUNE.dash_cooldown
-	player.vel = (move if move != Vector2.ZERO else aim_dir()) * TUNE.dash_speed
-	play_sound("dash", "whoosh")
+	player.vel = player.dash_dir * TUNE.dash_speed
+	cam_kick = 1.0
+	ghost_timer = 0.0
+	_spawn_ghost()
+	play_sound("dash_low") # low falling whoosh: nothing like Q's rising suck
 
-func try_q() -> void:
-	if player.q_cd > 0.0:
-		return
-	player.q_cd = TUNE.q_cooldown
-	play_sound("pull", "zap")
+func _spawn_ghost() -> void:
+	ghosts.append({"pos": player.pos, "aim": player.dash_dir, "walk": player.walk, "t": 0.46, "max_t": 0.46})
+
+func start_vortex(range_: float, stagger: float) -> Array:
+	# Q silhouette: hero roots in place, world spirals INTO the hero.
+	player.q_t = TUNE.q_time
+	player.vel = Vector2.ZERO
+	player.aim = aim_dir()
+	q_thumped = false
+	q_gathered.clear()
+	wind_streaks.clear()
+	for i in range(46):
+		wind_streaks.append({"angle": rng.randf() * TAU, "radius": rng.randf_range(90.0, range_),
+			"spin": rng.randf_range(5.5, 9.0), "shrink": rng.randf_range(430.0, 640.0)})
 	var chained: Array = []
+	var slot := 0
 	for e in enemies:
 		if e.dead:
 			continue
-		var d: float = e.pos.distance_to(player.pos)
-		if d <= TUNE.q_range:
-			e.vel += (player.pos - e.pos).normalized() * 620.0
-			damage_enemy(e, 6.0, Vector2.ZERO)
+		if e.pos.distance_to(player.pos) <= range_:
+			e.spiral_t = TUNE.q_time
+			e.stagger_t = maxf(e.stagger_t, stagger)
+			e.gather_off = Vector2((slot % 3 - 1) * 44.0, (slot / 3) * 38.0 - 12.0)
+			slot += 1
+			e.vel += (player.pos - e.pos).normalized() * 300.0
 			chained.append(e)
+			q_gathered.append(e)
+	return chained
+
+func try_q() -> void:
+	if player.q_cd > 0.0 or player.dash_t > 0.0:
+		return
+	player.q_cd = TUNE.q_cooldown
+	play_sound("vacuum") # rising suck, pitch climbs — opposite of dash
+	var chained := start_vortex(TUNE.q_range, TUNE.q_stagger)
+	for e in chained:
+		damage_enemy(e, 6.0, Vector2.ZERO)
 	if "tech" in blessings_owned and chained.size() > 1:
 		for i in range(chained.size() - 1):
 			spawn_particles(chained[i].pos.lerp(chained[i + 1].pos, 0.5), Color(0.4, 0.95, 0.85), 8, 200.0)
@@ -411,13 +497,11 @@ func try_ex(kind: String) -> bool:
 				if not e.dead and e.pos.distance_to(player.pos) <= 210.0 + e.radius:
 					damage_enemy(e, 20.0, (e.pos - player.pos).normalized() * 640.0)
 		"q":
-			for e in enemies:
-				if e.dead: continue
-				if e.pos.distance_to(player.pos) <= TUNE.ex_q_range:
-					e.vel += (player.pos - e.pos).normalized() * 900.0
-					e.state = "recover"
-					e.timer = TUNE.ex_q_stun
-					damage_enemy(e, 14.0, Vector2.ZERO)
+			play_sound("vacuum")
+			for e in start_vortex(TUNE.ex_q_range, TUNE.ex_q_stun):
+				e.state = "recover"
+				e.timer = TUNE.ex_q_stun
+				damage_enemy(e, 14.0, Vector2.ZERO)
 		"r":
 			slashes.append({"pos": player.pos, "dir": Vector2.RIGHT, "t": 0.4, "finisher": true, "spin": true})
 			for e in enemies:
@@ -527,6 +611,8 @@ func _process(delta: float) -> void:
 	if message_t > 0.0:
 		message_t -= delta
 	shake = maxf(0.0, shake - delta * 34.0)
+	cam_kick = maxf(0.0, cam_kick - delta * 5.5)
+	parry_flash_t = maxf(0.0, parry_flash_t - delta)
 	if state == "play":
 		run_time += delta
 		update_player(delta)
@@ -541,18 +627,41 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 func update_player(delta: float) -> void:
-	for k in ["attack_cd", "dash_cd", "parry_cd", "q_cd", "hurt_flash", "swing_t", "ex_cd", "meter_shake"]:
+	for k in ["attack_cd", "dash_cd", "parry_cd", "q_cd", "hurt_flash", "swing_t", "ex_cd", "meter_shake", "cleave_cd"]:
 		player[k] = maxf(0.0, player[k] - delta)
 	player.parry_t = maxf(0.0, player.parry_t - delta)
+	if player.cleave_t > 0.0:
+		player.cleave_t -= delta
+		if player.cleave_t <= 0.0:
+			_cleave_strike()
 	player.tempest = maxf(0.0, player.tempest - TUNE.tempest_decay * delta)
-	player.aim = aim_dir()
+	if player.q_t <= 0.0:
+		player.aim = aim_dir()
+	if player.q_t > 0.0:
+		# Vacuum pose: feet planted, hero does NOT move — enemies come to hero.
+		player.q_t -= delta
+		player.vel = player.vel.lerp(Vector2.ZERO, 1.0 - exp(-18.0 * delta))
+		if player.q_t <= 0.07 and not q_thumped:
+			q_thumped = true
+			if not q_gathered.is_empty():
+				play_sound("thump")
+				shake = maxf(shake, 5.0)
+				hitstop = maxf(hitstop, 0.035)
+				spawn_particles(player.pos + player.aim * 78.0, Color(0.75, 0.95, 1.0), 22, 260.0)
 	if player.dash_t > 0.0:
 		player.dash_t -= delta
+		ghost_timer -= delta
+		if ghost_timer <= 0.0:
+			ghost_timer = 0.02
+			_spawn_ghost()
 		if "river" in blessings_owned:
 			slow_trails.append({"pos": player.pos, "t": 2.2})
+	elif player.q_t > 0.0:
+		pass # rooted: no move input during vortex
 	else:
 		var move := input_dir()
-		player.vel = player.vel.lerp(move * TUNE.player_speed, 1.0 - exp(-14.0 * delta))
+		var spd: float = TUNE.player_speed * (0.28 if player.cleave_t > 0.0 else 1.0)
+		player.vel = player.vel.lerp(move * spd, 1.0 - exp(-14.0 * delta))
 		if move != Vector2.ZERO:
 			player.walk += delta * 11.0
 	player.pos += player.vel * delta
@@ -724,6 +833,25 @@ func update_enemies(delta: float) -> void:
 		var dir := to_player.normalized()
 		var speed: float = e.speed * (0.45 if e.slow_t > 0.0 else 1.0)
 		e.timer -= delta
+		if e.spiral_t > 0.0:
+			# Vacuum: spiral inward to a gather point in front of the hero.
+			e.spiral_t -= delta
+			var gather: Vector2 = player.pos + player.aim * 82.0 + e.gather_off
+			var to_g: Vector2 = gather - e.pos
+			var tang: Vector2 = to_g.normalized().orthogonal() * 330.0
+			e.vel = to_g.normalized() * 640.0 + tang
+			e.walk += delta * 19.0
+			e.pos += e.vel * delta
+			e.pos.x = clampf(e.pos.x, ARENA.position.x + e.radius, ARENA.end.x - e.radius)
+			e.pos.y = clampf(e.pos.y, ARENA.position.y + e.radius, ARENA.end.y - e.radius)
+			continue
+		if e.stagger_t > 0.0:
+			e.stagger_t -= delta
+			e.vel = e.vel.lerp(Vector2.ZERO, 1.0 - exp(-7.0 * delta))
+			e.pos += e.vel * delta
+			e.pos.x = clampf(e.pos.x, ARENA.position.x + e.radius, ARENA.end.x - e.radius)
+			e.pos.y = clampf(e.pos.y, ARENA.position.y + e.radius, ARENA.end.y - e.radius)
+			continue
 		match e.state:
 			"chase":
 				if e.kind == "warrior" or e.kind == "brute":
@@ -848,6 +976,20 @@ func update_fx(delta: float) -> void:
 	for s in slashes:
 		s.t -= delta
 	slashes = slashes.filter(func(s): return s.t > 0.0)
+	for g in ghosts:
+		g.t -= delta
+	ghosts = ghosts.filter(func(g): return g.t > 0.0)
+	for w in wind_streaks:
+		w.angle += w.spin * delta
+		w.radius -= w.shrink * delta
+	wind_streaks = wind_streaks.filter(func(w): return w.radius > 26.0 and player.q_t > 0.0)
+	for c in cracks:
+		c.t -= delta
+	cracks = cracks.filter(func(c): return c.t > 0.0)
+	for h in heal_sparkles:
+		h.t -= delta
+		h.pos += h.vel * delta
+	heal_sparkles = heal_sparkles.filter(func(h): return h.t > 0.0)
 
 # ---------- scores ----------
 func save_score() -> void:
@@ -888,6 +1030,12 @@ func _make_sounds() -> void:
 	for name in defs:
 		var d: Array = defs[name]
 		sounds[name] = _tone(d[0], d[1], d[2], d[3])
+	# Signature sweeps: Q climbs, dash falls. Opposite shapes, unmistakable.
+	sounds["vacuum"] = _sweep(170.0, 980.0, 0.46, 0.5, true)
+	sounds["dash_low"] = _sweep(340.0, 85.0, 0.19, 0.42, true)
+	sounds["thump"] = _sweep(95.0, 42.0, 0.22, 0.65, false)
+	sounds["cleave"] = _sweep(540.0, 65.0, 0.30, 0.62, true)
+	sounds["cleave_wind"] = _sweep(130.0, 430.0, 0.22, 0.30, true)
 	for i in range(10):
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -913,6 +1061,29 @@ func _tone(freq: float, dur: float, vol: float, noisy: bool) -> AudioStreamWAV:
 	wav.data = data
 	return wav
 
+func _sweep(f0: float, f1: float, dur: float, vol: float, noisy: bool) -> AudioStreamWAV:
+	var rate := 22050
+	var frames := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(frames)
+	var r := RandomNumberGenerator.new()
+	r.seed = int(f0 + f1)
+	var phase := 0.0
+	for i in range(frames):
+		var u := float(i) / frames
+		var freq := lerpf(f0, f1, u)
+		phase += TAU * freq / rate
+		var env := sin(PI * clampf(u, 0.0, 1.0))
+		var smp := sin(phase)
+		if noisy:
+			smp = smp * 0.45 + r.randf_range(-0.65, 0.65)
+		data[i] = int(clampf(128.0 + smp * env * vol * 115.0, 1.0, 254.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	return wav
+
 func play_sound(name: String, layer: String = "") -> void:
 	_play_one(name)
 	if layer != "":
@@ -924,7 +1095,7 @@ func _play_one(name: String) -> void:
 	for p in audio_players:
 		if not p.playing:
 			p.stream = sounds[name]
-			p.pitch_scale = rng.randf_range(0.92, 1.08) # repeats never sound robotic
+			p.pitch_scale = 1.0 if name in ["vacuum", "dash_low", "thump", "cleave", "cleave_wind"] else rng.randf_range(0.92, 1.08)
 			p.volume_db = linear_to_db(maxf(volume, 0.01))
 			p.play()
 			return
@@ -967,7 +1138,8 @@ func _draw() -> void:
 	for i in range(5):
 		var fx_ := fmod(time_global * 14.0 + i * 340.0, W + 320.0) - 160.0
 		draw_circle(Vector2(fx_, 90 + i * 130), 130, Color(0.55, 0.65, 0.9, 0.045))
-	draw_set_transform(off, 0, Vector2.ONE)
+	var zoom := 1.0 + 0.038 * cam_kick
+	draw_set_transform(off + Vector2(W, H) * 0.5 * (1.0 - zoom), 0, Vector2(zoom, zoom))
 	_draw_floor()
 	_draw_walls_back()
 	# lava rim (shader surface drawn by fx layer beneath fighters)
@@ -1036,6 +1208,45 @@ func _draw() -> void:
 			"coin":
 				draw_circle(p.pos + Vector2(0, bob), 11, Color(1.25, 0.95, 0.3))
 				draw_arc(p.pos + Vector2(0, bob), 11, 0, TAU, 20, Color(0.8, 0.6, 0.1), 3)
+	# Q VACUUM: inward spiral wind — unmistakably pulling toward hero
+	if player.q_t > 0.0 and state == "play":
+		var prog: float = 1.0 - player.q_t / TUNE.q_time
+		var vc: Vector2 = player.pos + Vector2(0, -16)
+		for arm in range(3):
+			var pts := PackedVector2Array()
+			for i in range(46):
+				var u := float(i) / 45.0
+				var ang := time_global * 8.0 + arm * TAU / 3.0 + u * 5.2
+				var rr := lerpf(46.0, lerpf(315.0, 150.0, prog), u)
+				pts.append(vc + Vector2(cos(ang) * rr, sin(ang) * rr * 0.72))
+			draw_polyline(pts, Color(0.45, 1.05, 1.15, 0.62), 7)
+			draw_polyline(pts, Color(0.9, 1.25, 1.3, 0.5), 3)
+		for w in wind_streaks:
+			var wp: Vector2 = vc + Vector2(cos(w.angle) * w.radius, sin(w.angle) * w.radius * 0.72)
+			var tang := Vector2(-sin(w.angle), cos(w.angle) * 0.72).normalized()
+			var inward := (vc - wp).normalized()
+			draw_line(wp, wp + (tang * 0.8 + inward * 0.65).normalized() * 44.0, Color(0.75, 1.15, 1.2, 0.75), 4)
+			draw_circle(wp, 3.5, Color(0.9, 1.25, 1.3, 0.9))
+		var gather_pt: Vector2 = player.pos + player.aim * 82.0
+		draw_arc(gather_pt, 54 + sin(time_global * 14.0) * 6, 0, TAU, 36, Color(0.5, 1.1, 1.15, 0.65), 5)
+		_glow(vc, 92, Color(0.35, 0.95, 1.05, 0.30))
+	# DASH GHOSTS: fading afterimages + speed lines — hero moves, world does not
+	for g in ghosts:
+		var ga: float = clampf(g.t / g.max_t, 0.0, 1.0) * 0.68
+		draw_fighter(g.pos, TUNE.player_radius, Color(0.35, 0.95, 1.05), g.aim, g.walk, 0.0, ga, "hero", false, "", 0.8)
+	if player.dash_t > 0.0 and state == "play":
+		var dd: Vector2 = player.dash_dir
+		for i in range(9):
+			var side_off := (float(i) - 4.0) * 17.0
+			var start: Vector2 = player.pos + Vector2(0, -20) + dd.orthogonal() * side_off - dd * rng.randf_range(34.0, 62.0)
+			draw_line(start, start - dd * rng.randf_range(70.0, 130.0), Color(0.75, 1.1, 1.2, 0.65), 4)
+	for c in cracks:
+		var ca := clampf(c.t / 0.7, 0.0, 1.0)
+		for i in range(7):
+			var ang: float = c.dir.angle() + (float(i) - 3.0) * 0.38
+			var cd := Vector2(cos(ang), sin(ang) * 0.72)
+			draw_line(c.pos, c.pos + cd * (46.0 + _hash2(i, 3) * 52.0), Color(0.04, 0.03, 0.03, 0.85 * ca), 5)
+			draw_line(c.pos + cd * 30.0, c.pos + cd * 58.0 + cd.orthogonal() * 14.0, Color(0.04, 0.03, 0.03, 0.7 * ca), 3.5)
 	# y-sorted fighters
 	var draw_list: Array = []
 	for e in enemies:
@@ -1048,9 +1259,29 @@ func _draw() -> void:
 			var pcol := Color(0.15, 0.78, 0.72)
 			if player.hurt_flash > 0.0 and int(Time.get_ticks_msec() / 70) % 2 == 0:
 				pcol = Color(1, 0.42, 0.36)
-			draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, 1.0, "hero", player.parry_t > 0.0)
-			if player.parry_t > 0.0:
-				draw_arc(player.pos + Vector2(0, -18), 46, player.aim.angle() - 1.15, player.aim.angle() + 1.15, 26, Color(0.6, 1.1, 1.3), 7)
+			draw_fighter(player.pos, TUNE.player_radius, pcol, player.aim, player.walk, 0.0, 1.0, "hero",
+				false, "q" if player.q_t > 0.0 else ("cleave" if player.cleave_t > 0.0 else ""), 1.0 if player.dash_t > 0.0 else 0.0)
+			if player.parry_t > 0.0 or parry_flash_t > 0.0:
+				# E SHIELD: directional arc facing aim only — never a full circle.
+				var flash := clampf(parry_flash_t / 0.24, 0.0, 1.0)
+				var sdir: Vector2 = parry_flash_dir if parry_flash_t > 0.0 else player.aim
+				var sc: Vector2 = player.pos + Vector2(0, -18) + sdir * 16.0
+				var srad := 62.0 + flash * 26.0
+				var wedge := PackedVector2Array([sc])
+				for i in range(17):
+					var ang := sdir.angle() - 0.78 + 1.56 * float(i) / 16.0
+					wedge.append(sc + Vector2(cos(ang), sin(ang)) * srad)
+				draw_colored_polygon(wedge, Color(0.45, 0.95, 1.25, 0.20 + flash * 0.38))
+				draw_arc(sc, srad, sdir.angle() - 0.78, sdir.angle() + 0.78, 30,
+					Color(0.75, 1.25, 1.45, 0.95), 9.0 + flash * 9.0)
+				draw_arc(sc, srad * 0.78, sdir.angle() - 0.66, sdir.angle() + 0.66, 26,
+					Color(1.1, 1.35, 1.5, 0.55 + flash * 0.45), 4)
+				if flash > 0.0:
+					_glow(sc + sdir * srad * 0.8, 58.0 * flash + 18.0, Color(0.7, 1.15, 1.4, 0.55 * flash))
+			for h in heal_sparkles:
+				var ha := clampf(h.t / 0.6, 0.0, 1.0)
+				draw_line(h.pos + Vector2(-7, 0), h.pos + Vector2(7, 0), Color(0.45, 1.25, 0.55, ha), 4)
+				draw_line(h.pos + Vector2(0, -7), h.pos + Vector2(0, 7), Color(0.45, 1.25, 0.55, ha), 4)
 			if ex_ready() and state == "play":
 				var pulse := 0.5 + 0.5 * sin(time_global * 6.0)
 				draw_arc(player.pos + Vector2(0, -16), 52 + pulse * 6, 0, TAU, 40, Color(1.5, 1.15, 0.35, 0.55 + pulse * 0.4), 4)
@@ -1068,6 +1299,9 @@ func _draw() -> void:
 		if p.magic:
 			var col := Color(0.45, 0.95, 1.3) if p.friendly else Color(1.05, 0.45, 1.3)
 			_glow(p.pos, 34, Color(col.r, col.g, col.b, 0.4))
+			if p.friendly:
+				draw_line(p.pos - p.vel.normalized() * 74.0, p.pos, Color(0.45, 0.95, 1.35, 0.75), 8)
+				draw_line(p.pos - p.vel.normalized() * 46.0, p.pos, Color(1.0, 1.3, 1.5, 0.9), 4)
 			draw_circle(p.pos, 11, col)
 			draw_circle(p.pos, 5, Color.WHITE)
 		else:
@@ -1085,15 +1319,18 @@ func _draw() -> void:
 					Color(1.45, 1.05, 0.35, a * (0.85 - ring * 0.22)), 13 - ring * 3)
 		else:
 			var base: float = s.dir.angle()
-			var col := Color(1.45, 1.0, 0.35) if s.finisher else Color(0.8, 1.05, 1.25)
+			var wide: bool = s.get("wide", false)
+			var col := Color(1.5, 0.82, 0.30) if wide else (Color(1.45, 1.0, 0.35) if s.finisher else Color(0.8, 1.05, 1.25))
+			var half_arc := 1.35 if wide else 1.05
+			var base_rad: float = TUNE.cleave_range if wide else TUNE.combo_range
 			for layer in range(3):
-				var rad := TUNE.combo_range * (0.98 - layer * 0.17)
+				var rad := base_rad * (1.02 - layer * 0.17)
 				var pts := PackedVector2Array([center])
-				for i in range(15):
-					var ang := base - 1.05 + 2.1 * float(i) / 14.0
+				for i in range(19):
+					var ang := base - half_arc + half_arc * 2.0 * float(i) / 18.0
 					pts.append(center + Vector2(cos(ang), sin(ang) * 0.82) * rad)
-				draw_colored_polygon(pts, Color(col.r, col.g, col.b, a * (0.30 + layer * 0.24)))
-			draw_arc(center, TUNE.combo_range * 0.98, base - 1.05, base + 1.05, 30, Color(col.r, col.g, col.b, a), 5)
+				draw_colored_polygon(pts, Color(col.r, col.g, col.b, a * (0.34 + layer * 0.26)))
+			draw_arc(center, base_rad * 1.02, base - half_arc, base + half_arc, 36, Color(col.r, col.g, col.b, a), 8 if wide else 5)
 	for p in particles:
 		draw_circle(p.pos, p.size, Color(p.color.r * 1.4, p.color.g * 1.4, p.color.b * 1.4, clampf(p.t * 2.0, 0, 1)))
 	# damage direction indicator
@@ -1199,7 +1436,7 @@ func _draw_walls_front() -> void:
 		draw_rect(Rect2(px, bot - 8, 26, 34), Color(0.28, 0.31, 0.45))
 		draw_rect(Rect2(px - 3, bot - 13, 32, 8), Color(0.46, 0.50, 0.66))
 
-func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, walk: float, flash: float, alpha: float, kind: String, windup: bool) -> void:
+func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, walk: float, flash: float, alpha: float, kind: String, windup: bool, pose: String = "", stretch: float = 0.0) -> void:
 	if alpha <= 0.0:
 		return
 	var r := radius * 1.18
@@ -1210,28 +1447,29 @@ func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, wa
 	var bob := absf(sin(walk)) * -4.0
 	var squash := 1.0 + sin(walk * 2.0) * 0.05
 	draw_colored_polygon(_diamond(pos + Vector2(0, r * 0.92), r * 2.1, r * 0.62), Color(0, 0, 0, 0.42 * alpha))
-	var body := pos + Vector2(0, bob - r * 0.52)
+	var body := pos + Vector2(0, bob - r * 0.52) + facing * stretch * 12.0
 	var side: Vector2 = facing.orthogonal()
 	# cloak / cape behind, layered sway
 	if kind == "hero" or kind == "brute":
 		var sway := sin(time_global * 5.0 + walk) * 7.0
+		var cloak_dir: Vector2 = facing if pose == "q" else -facing # Q: cloak sucked forward
 		var cloak_col := Color(0.04, 0.42, 0.44, alpha) if kind == "hero" else Color(0.42, 0.10, 0.12, alpha)
 		draw_colored_polygon(PackedVector2Array([
-			body - facing * 4 + side * r * 0.85, body - facing * 4 - side * r * 0.85,
-			body - facing * r * 1.9 + Vector2(sway, r * 1.05),
-			body - facing * r * 1.2 + Vector2(sway * 0.5, r * 0.7)]), cloak_col)
+			body + cloak_dir * 4 + side * r * 0.85, body + cloak_dir * 4 - side * r * 0.85,
+			body + cloak_dir * r * 1.9 + Vector2(sway, r * 1.05),
+			body + cloak_dir * r * 1.2 + Vector2(sway * 0.5, r * 0.7)]), cloak_col)
 		draw_colored_polygon(PackedVector2Array([
-			body - facing * 2 + side * r * 0.55, body - facing * 2 - side * r * 0.55,
-			body - facing * r * 1.45 + Vector2(sway * 0.7, r * 0.85)]), cloak_col.lightened(0.22))
+			body + cloak_dir * 2 + side * r * 0.55, body + cloak_dir * 2 - side * r * 0.55,
+			body + cloak_dir * r * 1.45 + Vector2(sway * 0.7, r * 0.85)]), cloak_col.lightened(0.22))
 	# legs with boots
-	var leg_swing := sin(walk) * r * 0.5
+	var leg_swing := 0.0 if pose == "q" else sin(walk) * r * 0.5 # Q: feet planted wide
 	for sgn in [1.0, -1.0]:
 		var hip: Vector2 = body + side * r * 0.34 * sgn + Vector2(0, r * 0.62)
 		var foot: Vector2 = hip + facing * leg_swing * sgn + Vector2(0, r * 0.52)
 		draw_line(hip, foot, col.darkened(0.45), 9)
 		draw_circle(foot, 5.5, Color(0.16, 0.12, 0.10, alpha))
 	# torso: armored trapezoid with shading + belt + emblem
-	var tw := r * 0.92 * squash
+	var tw := r * 0.92 * squash * (1.0 - stretch * 0.20) # dash: body stretches thin
 	var torso := PackedVector2Array([
 		body + Vector2(-tw, -r * 0.55), body + Vector2(tw, -r * 0.55),
 		body + Vector2(tw * 0.72, r * 0.78), body + Vector2(-tw * 0.72, r * 0.78)])
@@ -1277,6 +1515,10 @@ func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, wa
 	draw_circle(head + facing * r * 0.30 - side * r * 0.22, 3.6, eye_col)
 	# weapon arm: windup raised + ground crack telegraph (no red boxes)
 	var hand: Vector2 = body + side * r * 0.95 + facing * r * 0.4 + Vector2(0, r * 0.30)
+	if pose == "q":
+		hand = body + facing * r * 0.55 + Vector2(0, -r * 1.55) # weapon raised, pulling the wind in
+	elif pose == "cleave":
+		hand = body - facing * r * 0.35 + Vector2(0, -r * 1.85) # weapon cocked back, heavy wind-up
 	if windup:
 		hand = body + Vector2(side.x * r * 0.5, -r * 1.75)
 		_glow(body, r * 1.7, Color(1.2, 0.85, 0.3, 0.20 * alpha))
@@ -1286,7 +1528,7 @@ func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, wa
 				pos + Vector2(cos(a), sin(a) * 0.5) * r * 1.45, Color(0.05, 0.04, 0.03, 0.75 * alpha), 3.5)
 		draw_string(font, head + Vector2(-6, -r * 1.15), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(1.3, 0.85, 0.3, alpha))
 	draw_line(body + Vector2(tw * 0.9, -r * 0.45), hand, col.darkened(0.25), 9)
-	var wdir := facing.rotated(0.38) if not windup else Vector2(0.45, -1).normalized()
+	var wdir := Vector2(0.3, -1).normalized() if pose == "q" else (Vector2(-0.55, -1).normalized() if pose == "cleave" else (facing.rotated(0.38) if not windup else Vector2(0.45, -1).normalized()))
 	var tip := hand + wdir * r * 1.28
 	match kind:
 		"ranger":
@@ -1353,12 +1595,12 @@ func draw_hud() -> void:
 			draw_rect(Rect2(390, 86, 500, 26), Color(1.2, 0.7, 0.3), false, 2.5)
 			draw_string(font, Vector2(390, 80), "BRUTE KING", HORIZONTAL_ALIGNMENT_CENTER, 500, 20, Color(1.2, 0.78, 0.4))
 	# cooldown pips
-	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q pull", player.q_cd]]
+	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q vacuum", player.q_cd], ["RMB cleave", player.cleave_cd]]
 	for i in range(cds.size()):
 		var ready: bool = cds[i][1] <= 0.0
 		text(cds[i][0], Vector2(28 + i * 150, 700), 18, Color(0.6, 1, 0.7) if ready else Color(0.45, 0.48, 0.55))
 	if not blessings_owned.is_empty():
-		text("Blessings: " + ", ".join(blessings_owned), Vector2(520, 700), 18, Color(0.75, 0.85, 1))
+		text("Blessings: " + ", ".join(blessings_owned), Vector2(660, 700), 18, Color(0.75, 0.85, 1))
 	if message_t > 0.0:
 		center_text(message, 120, 30, Color(1, 0.92, 0.6))
 
@@ -1372,7 +1614,7 @@ func draw_title() -> void:
 	center_text(VERSION + " · Godot 4", 262, 28, Color(1, 0.85, 0.35))
 	draw_fighter(Vector2(W / 2, 400), 34, Color(0.15, 0.75, 0.7), Vector2.RIGHT, Time.get_ticks_msec() / 160.0, 0, 1, "hero", false)
 	center_text("WASD move · Mouse aim · Click combo", 520, 26, Color.WHITE)
-	center_text("E parry · SPACE dash · Q pull · R Tempest", 552, 26, Color(0.8, 0.87, 1))
+	center_text("E parry · SPACE dash · Q vacuum · RMB cleave · R Tempest", 552, 26, Color(0.8, 0.87, 1))
 	center_text("SHIFT + move = EX super (full Tempest only!)", 588, 24, Color(1, 0.85, 0.35))
 	center_text("Click or ENTER to fight", 640, 34, Color(0.55, 1, 0.65))
 
@@ -1533,7 +1775,65 @@ func run_smoke_tests() -> void:
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
 	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
-	check.call("visual overhaul version", VERSION == "ALPHA v0.4-godot")
+	check.call("visual overhaul version", VERSION == "ALPHA v0.5-godot")
+	# --- Q vacuum vs dash ghosts vs E shield vs RMB cleave: three+ silhouettes ---
+	floor_num = 1
+	room_num = 1
+	gen_room()
+	enemies.clear()
+	player.pos = Vector2(560, 400)
+	player.vel = Vector2.ZERO
+	player.q_cd = 0.0
+	player.dash_cd = 0.0
+	player.cleave_cd = 0.0
+	player.cleave_t = 0.0
+	player.q_t = 0.0
+	aim_override = Vector2.RIGHT
+	spawn_enemy("warrior", player.pos + Vector2(240, -60))
+	spawn_enemy("warrior", player.pos + Vector2(210, 110))
+	spawn_enemy("mage", player.pos + Vector2(-230, 40))
+	var q_pos0: Vector2 = player.pos
+	var q_dist0: float = enemies[0].pos.distance_to(player.pos)
+	try_q()
+	for i in range(30):
+		update_player(0.016)
+		update_enemies(0.016)
+		update_fx(0.016)
+	check.call("Q gathers enemies closer + stagger", enemies[0].pos.distance_to(player.pos) < q_dist0 - 60.0 and enemies[0].stagger_t > 0.0)
+	check.call("Q does not move player (rooted vacuum)", player.pos.distance_to(q_pos0) < 2.0)
+	player.q_t = 0.0
+	enemies[0].pos = player.pos + Vector2(320, 0)
+	enemies[0].vel = Vector2.ZERO
+	enemies[0].spiral_t = 0.0
+	enemies[0].stagger_t = 0.0
+	var dash_enemy_pos: Vector2 = enemies[0].pos
+	ghosts.clear()
+	try_dash()
+	check.call("dash spawns afterimage ghosts + i-frames", ghosts.size() > 0 and player.dash_t > 0.0)
+	check.call("dash does not pull enemies", enemies[0].pos == dash_enemy_pos)
+	player.dash_t = 0.0
+	# E shield arc reflects blue + flash
+	player.parry_t = 0.28
+	player.aim = Vector2.RIGHT
+	projectiles = [{"pos": player.pos + Vector2(18, 0), "vel": Vector2(-340, 0), "magic": true, "friendly": false, "damage": 10.0, "t": 2.0, "kind": "mage"}]
+	update_projectiles(0.016)
+	check.call("E shield reflects blue + clang flash", projectiles.size() == 1 and projectiles[0].friendly and parry_flash_t > 0.0)
+	# RMB cleave
+	enemies[0].pos = player.pos + Vector2(84, 0)
+	enemies[0].vel = Vector2.ZERO
+	enemies[0].dead = false
+	var cleave_hp: float = enemies[0].hp
+	try_cleave()
+	check.call("cleave wind-up pose before strike", player.cleave_t > 0.0 and enemies[0].hp == cleave_hp)
+	for i in range(20):
+		update_player(0.016)
+	check.call("cleave damages + big knockback", enemies[0].hp < cleave_hp and enemies[0].vel.x > 400.0)
+	var cleave_cd0: float = player.cleave_cd
+	try_cleave()
+	check.call("cleave cooldown blocks spam", player.cleave_t <= 0.0 and player.cleave_cd <= cleave_cd0)
+	player.ex_cd = 0.0
+	player.tempest = 99.0
+	check.call("EX cleave blocked below full meter", not try_ex("click") and player.tempest == 99.0)
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
 
 
@@ -1640,5 +1940,85 @@ func _run_screenshots() -> void:
 	coins = 86
 	await get_tree().create_timer(0.3).timeout
 	await _snap("shop.png")
+	# Q vacuum mid-spiral
+	boss_banner_t = 0.0
+	player.ex_cd = 0.0
+	particles.clear()
+	slow_trails.clear()
+	for lp in fx.lava_polys:
+		lp.queue_free()
+	fx.lava_polys.clear()
+	state = "play"
+	floor_num = 2
+	room_num = 2
+	gen_room()
+	fade_t = 0.0
+	enemies.clear()
+	crates.clear()
+	player.pos = Vector2(560, 400)
+	player.hp = 92.0
+	player.tempest = 46.0
+	player.q_cd = 0.0
+	player.dash_t = 0.0
+	player.cleave_t = 0.0
+	_stage_enemy("warrior", Vector2(820, 300))
+	_stage_enemy("warrior", Vector2(790, 510))
+	_stage_enemy("ranger", Vector2(330, 280))
+	_stage_enemy("mage", Vector2(350, 530))
+	lava_rects = [Rect2(950, 500, 170, 80)]
+	message = ""
+	message_t = 0.0
+	try_q()
+	await get_tree().create_timer(0.13).timeout
+	await _snap("q-vortex.png")
+	# dash ghost trail
+	player.q_t = 0.0
+	wind_streaks.clear()
+	enemies.clear()
+	player.pos = Vector2(430, 400)
+	player.dash_cd = 0.0
+	_stage_enemy("warrior", Vector2(900, 330))
+	_stage_enemy("mage", Vector2(960, 500))
+	message = ""
+	message_t = 0.0
+	particles.clear()
+	slow_trails.clear()
+	try_dash()
+	await get_tree().create_timer(0.10).timeout
+	await _snap("dash-ghost.png")
+	# E shield arc + reflected blue projectile
+	player.dash_t = 0.0
+	ghosts.clear()
+	enemies.clear()
+	player.pos = Vector2(520, 400)
+	player.hp = 84.0
+	_stage_enemy("mage", Vector2(940, 380))
+	player.aim = Vector2.RIGHT
+	player.parry_t = 0.28
+	parry_flash_t = 0.22
+	parry_flash_dir = Vector2.RIGHT
+	projectiles = [{"pos": player.pos + Vector2(150, -18), "vel": Vector2(620, 0), "magic": true, "friendly": true, "damage": 13.0, "t": 2.0, "kind": "mage"}]
+	for i in range(6):
+		heal_sparkles.append({"pos": player.pos + Vector2(-20 + i * 9, 6 - (i % 3) * 14), "t": 0.7, "vel": Vector2(0, -60)})
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.06).timeout
+	await _snap("e-parry.png")
+	# RMB cleave mid wide arc
+	projectiles.clear()
+	parry_flash_t = 0.0
+	player.parry_t = 0.0
+	enemies.clear()
+	player.pos = Vector2(520, 400)
+	player.cleave_cd = 0.0
+	player.cleave_t = 0.0
+	_stage_enemy("warrior", Vector2(640, 330))
+	_stage_enemy("warrior", Vector2(660, 470))
+	_stage_enemy("ranger", Vector2(900, 300))
+	message = ""
+	message_t = 0.0
+	try_cleave()
+	await get_tree().create_timer(0.27).timeout
+	await _snap("rmb-cleave.png")
 	print("SHOTS DONE")
 	get_tree().quit()
