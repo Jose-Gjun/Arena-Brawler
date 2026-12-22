@@ -1,8 +1,8 @@
 extends Node2D
-## Arena Brawler — Godot 4 port, ALPHA v0.5-godot: E shield arc / Q vacuum / dash ghosts.
+## Arena Brawler — Godot 4 port, ALPHA v0.6-godot: Vesper Thorn boss joins Brute King.
 ## PC-first: WASD + mouse. All tuning lives in the tables below.
 
-const VERSION := "ALPHA v0.5-godot"
+const VERSION := "ALPHA v0.6-godot"
 const W := 1280.0
 const H := 720.0
 const ARENA := Rect2(70, 90, 1140, 540)
@@ -22,12 +22,17 @@ const TUNE := {
 	"cleave_cooldown": 1.6, "cleave_windup": 0.22, "cleave_knockback": 780.0,
 	"ex_cost": 100.0, "ex_cooldown": 12.0, "ex_click_damage": 38.0,
 	"ex_q_range": 460.0, "ex_q_stun": 1.6, "ex_r_damage": 55.0, "ex_r_range": 260.0,
+	"thorn_spike_tele": 0.78, "thorn_spike_active": 0.42, "thorn_spike_damage": 18.0,
+	"thorn_lance_damage": 22.0, "thorn_shard_damage": 14.0, "thorn_scream_damage": 16.0,
+	"thorn_phase2_at": 0.45,
 }
 const ENEMY_TYPES := {
 	"warrior": {"hp": 42.0, "speed": 150.0, "radius": 20.0, "damage": 12.0, "range": 58.0, "color": Color(0.85, 0.35, 0.3)},
 	"ranger": {"hp": 30.0, "speed": 135.0, "radius": 18.0, "damage": 9.0, "range": 330.0, "color": Color(0.55, 0.8, 0.35)},
 	"mage": {"hp": 28.0, "speed": 115.0, "radius": 18.0, "damage": 13.0, "range": 360.0, "color": Color(0.65, 0.4, 0.95)},
 	"brute": {"hp": 340.0, "speed": 95.0, "radius": 42.0, "damage": 24.0, "range": 105.0, "color": Color(0.95, 0.55, 0.15)},
+	# Original boss: pale bone-lance dancer, plum coat + ivory lance. Floor 10/20.
+	"thorn": {"hp": 430.0, "speed": 128.0, "radius": 34.0, "damage": 18.0, "range": 150.0, "color": Color(0.42, 0.24, 0.52)},
 }
 const BLESSINGS := [
 	{"id": "mountain", "name": "MOUNTAIN", "desc": "Parry = shockwave", "color": Color(0.75, 0.65, 0.45)},
@@ -89,6 +94,10 @@ var q_gathered: Array = []
 var q_thumped := true
 var ghost_timer := 0.0
 var cracks: Array = []
+var bone_spikes: Array = [] # {pos,t,active,hit} crack telegraph -> eruption
+var scream_rings: Array = [] # {pos,r,t,hit} phase-2 shockwave
+var boss_name := "BRUTE KING"
+var boss_color := Color(1.25, 0.72, 0.3)
 var shot_dir := ""
 var sounds := {}
 
@@ -148,6 +157,8 @@ func gen_room() -> void:
 	pickups.clear()
 	lava_rects.clear()
 	slow_trails.clear()
+	bone_spikes.clear()
+	scream_rings.clear()
 	door_open = false
 	has_key = false
 	player.pos = Vector2(ARENA.position.x + 90, ARENA.get_center().y)
@@ -175,12 +186,21 @@ func gen_room() -> void:
 		chest = {"pos": Vector2(ARENA.end.x - 90, ARENA.position.y + 80), "opened": false, "fade": 1.0}
 		key_holder = rng.randi_range(0, 5)
 	if is_boss_room:
-		spawn_enemy("brute", Vector2(ARENA.get_center().x + 260, ARENA.get_center().y))
+		var bk := boss_kind_for_floor(floor_num)
+		spawn_enemy(bk, Vector2(ARENA.get_center().x + 260, ARENA.get_center().y))
 		spawn_enemy("warrior", Vector2(ARENA.get_center().x + 120, ARENA.position.y + 130))
 		spawn_enemy("mage", Vector2(ARENA.get_center().x + 120, ARENA.end.y - 130))
-		show_message("BRUTE KING!")
+		if bk == "thorn":
+			boss_name = "VESPER THORN"
+			boss_color = Color(0.92, 0.82, 1.25)
+			show_message("VESPER THORN — the Pale Dancer!")
+			play_sound("bone_scream", "sting")
+		else:
+			boss_name = "BRUTE KING"
+			boss_color = Color(1.25, 0.72, 0.3)
+			show_message("BRUTE KING!")
+			play_sound("roar", "sting")
 		boss_banner_t = 2.4
-		play_sound("roar", "sting")
 	else:
 		var count := mini(3 + floor_num + room_num, 8)
 		for i in range(count):
@@ -196,6 +216,10 @@ func gen_room() -> void:
 		if key_holder >= enemies.size() + crates.size():
 			key_holder = 0
 
+func boss_kind_for_floor(f: int) -> String:
+	# Brute King floor 5/15/25..., Vesper Thorn floor 10/20/30...
+	return "thorn" if (f / 5) % 2 == 0 else "brute"
+
 func spawn_enemy(kind: String, pos: Vector2) -> void:
 	var base: Dictionary = ENEMY_TYPES[kind]
 	var scale_hp := 1.0 + 0.12 * float(floor_num - 1)
@@ -207,6 +231,7 @@ func spawn_enemy(kind: String, pos: Vector2) -> void:
 		"slow_t": 0.0, "lava_t": 0.0, "walk": rng.randf() * 6.0, "dead": false,
 		"fade": 1.0, "strafe_dir": 1.0 if rng.randf() > 0.5 else -1.0,
 		"stagger_t": 0.0, "spiral_t": 0.0, "gather_off": Vector2.ZERO,
+		"phase": 1, "move_idx": 0, "move_cd": 1.4, "attack_kind": "", "lock_dir": Vector2.LEFT, "hit_done": false,
 	})
 
 func room_cleared() -> bool:
@@ -527,10 +552,12 @@ func damage_enemy(e: Dictionary, dmg: float, kb: Vector2) -> void:
 	player.tempest = minf(TUNE.tempest_max, player.tempest + TUNE.tempest_per_hit)
 	spawn_particles(e.pos, e.color, 7, 220.0)
 	play_sound("hit", "crunch")
+	if e.kind == "thorn" and e.phase == 1 and e.hp > 0.0 and e.hp <= e.max_hp * TUNE.thorn_phase2_at:
+		thorn_phase2(e)
 	if e.hp <= 0.0:
 		e.dead = true
 		kills += 1
-		coins += rng.randi_range(3, 8) + (40 if e.kind == "brute" else 0)
+		coins += rng.randi_range(3, 8) + (55 if e.kind in ["brute", "thorn"] else 0)
 		spawn_particles(e.pos, e.color, 24, 300.0)
 		var idx := enemies.find(e)
 		if idx == key_holder:
@@ -618,6 +645,7 @@ func _process(delta: float) -> void:
 		update_player(delta)
 		update_enemies(delta)
 		update_projectiles(delta)
+		update_boss_hazards(delta)
 		update_world(delta)
 		if room_cleared() and not door_open:
 			door_open = true
@@ -852,6 +880,12 @@ func update_enemies(delta: float) -> void:
 			e.pos.x = clampf(e.pos.x, ARENA.position.x + e.radius, ARENA.end.x - e.radius)
 			e.pos.y = clampf(e.pos.y, ARENA.position.y + e.radius, ARENA.end.y - e.radius)
 			continue
+		if e.kind == "thorn":
+			update_thorn(e, delta, dir, dist, speed)
+			e.pos += e.vel * delta
+			e.pos.x = clampf(e.pos.x, ARENA.position.x + e.radius, ARENA.end.x - e.radius)
+			e.pos.y = clampf(e.pos.y, ARENA.position.y + e.radius, ARENA.end.y - e.radius)
+			continue
 		match e.state:
 			"chase":
 				if e.kind == "warrior" or e.kind == "brute":
@@ -900,6 +934,166 @@ func update_enemies(delta: float) -> void:
 		e.pos.x = clampf(e.pos.x, ARENA.position.x + e.radius, ARENA.end.x - e.radius)
 		e.pos.y = clampf(e.pos.y, ARENA.position.y + e.radius, ARENA.end.y - e.radius)
 
+
+# ---------- Vesper Thorn: original bone-lance dancer boss ----------
+# Cycle: bone spikes -> bone shards -> lance thrust -> (phase2 scream). Telegraphs first, always.
+func update_thorn(e: Dictionary, delta: float, dir: Vector2, dist: float, speed: float) -> void:
+	var fast: float = 1.22 if e.phase == 2 else 1.0
+	match e.state:
+		"chase":
+			# Dancer footwork: hold mid range, circle with fixed strafe (no mirroring).
+			var want := 265.0
+			var radial := Vector2.ZERO
+			if dist < want - 55.0: radial = -dir
+			elif dist > want + 70.0: radial = dir
+			var side: Vector2 = dir.orthogonal() * e.strafe_dir * 0.72
+			var mv: Vector2 = radial + side
+			e.vel = e.vel.lerp(mv.normalized() * speed * fast if mv != Vector2.ZERO else Vector2.ZERO, 1.0 - exp(-5.0 * delta))
+			e.walk += delta * 10.0 * fast
+			e.move_cd -= delta * fast
+			if e.move_cd <= 0.0:
+				thorn_choose_move(e, dir, dist)
+		"thorn_windup":
+			e.vel = e.vel.lerp(Vector2.ZERO, 1.0 - exp(-10.0 * delta))
+			if e.timer <= 0.0:
+				thorn_release(e, dir)
+		"thorn_lance":
+			e.vel = e.lock_dir * 980.0
+			e.walk += delta * 22.0
+			spawn_particles(e.pos + Vector2(0, -14), Color(0.92, 0.86, 0.72), 2, 120.0)
+			if not e.hit_done and player.pos.distance_to(e.pos) < e.radius + TUNE.player_radius + 16.0:
+				e.hit_done = true
+				if player.parry_t > 0.0:
+					on_parry_success()
+					e.state = "recover"; e.timer = 1.0
+				else:
+					damage_player(TUNE.thorn_lance_damage, "Vesper Thorn")
+			if e.timer <= 0.0 and e.state == "thorn_lance":
+				e.state = "recover"; e.timer = 0.75
+		"recover":
+			e.vel = e.vel.lerp(Vector2.ZERO, 1.0 - exp(-6.0 * delta))
+			if e.timer <= 0.0:
+				e.state = "chase"
+				e.move_cd = rng.randf_range(0.85, 1.35) / fast
+				if rng.randf() < 0.45: e.strafe_dir *= -1.0
+		_:
+			e.state = "chase"
+
+func thorn_choose_move(e: Dictionary, dir: Vector2, dist: float) -> void:
+	var cycle: Array = ["spikes", "shards", "lance", "spikes_ring", "shards", "lance"]
+	if e.phase == 2:
+		cycle = ["spikes", "scream", "shards", "lance", "spikes_ring", "scream", "lance"]
+	e.attack_kind = cycle[e.move_idx % cycle.size()]
+	e.move_idx += 1
+	e.lock_dir = dir
+	e.state = "thorn_windup"
+	match e.attack_kind:
+		"spikes", "spikes_ring":
+			e.timer = 0.5
+			play_sound("bone_crack")
+			show_message("Bone spikes — move!")
+		"shards":
+			e.timer = 0.48
+			play_sound("bone_rattle")
+		"lance":
+			e.timer = 0.58
+			play_sound("lance_wind")
+			show_message("Lance thrust — dash!")
+		"scream":
+			e.timer = 0.62
+			play_sound("bone_scream")
+
+func thorn_release(e: Dictionary, dir: Vector2) -> void:
+	match e.attack_kind:
+		"spikes":
+			start_bone_spikes(e, false)
+			e.state = "recover"; e.timer = 0.8
+		"spikes_ring":
+			start_bone_spikes(e, true)
+			e.state = "recover"; e.timer = 0.9
+		"shards":
+			var n: int = 7 if e.phase == 2 else 5
+			for i in range(n):
+				var a := lerpf(-0.42, 0.42, float(i) / float(maxi(n - 1, 1)))
+				fire_bone_shard(e, dir.rotated(a))
+			play_sound("shard_throw")
+			e.state = "recover"; e.timer = 0.8
+		"lance":
+			e.lock_dir = dir
+			e.hit_done = false
+			e.state = "thorn_lance"; e.timer = 0.34
+			play_sound("lance_whoosh")
+			shake = maxf(shake, 4.0)
+		"scream":
+			thorn_scream(e)
+			e.state = "recover"; e.timer = 1.0
+
+func start_bone_spikes(e: Dictionary, ring: bool) -> void:
+	# Crack telegraphs first (no red boxes); damage only on eruption.
+	if ring:
+		for i in range(9):
+			var a := TAU * float(i) / 9.0
+			var pos: Vector2 = player.pos + Vector2(cos(a), sin(a) * 0.78) * 132.0
+			_add_spike(pos)
+		_add_spike(player.pos)
+	else:
+		var dir: Vector2 = (player.pos - e.pos).normalized()
+		for i in range(6):
+			_add_spike(e.pos + dir * (95.0 + i * 78.0) + dir.orthogonal() * sin(float(i) * 1.7) * 26.0)
+		_add_spike(player.pos + player.vel * 0.35)
+	play_sound("bone_crack")
+
+func _add_spike(pos: Vector2) -> void:
+	pos.x = clampf(pos.x, ARENA.position.x + 34, ARENA.end.x - 34)
+	pos.y = clampf(pos.y, ARENA.position.y + 34, ARENA.end.y - 34)
+	bone_spikes.append({"pos": pos, "t": TUNE.thorn_spike_tele, "active": false, "hit": false, "seed": rng.randf() * 10.0})
+
+func fire_bone_shard(e: Dictionary, dir: Vector2) -> void:
+	projectiles.append({"pos": e.pos + dir * (e.radius + 10) + Vector2(0, -18), "vel": dir * 470.0,
+		"magic": true, "friendly": false, "damage": TUNE.thorn_shard_damage, "t": 3.0, "kind": "thorn", "shard": true})
+
+func thorn_phase2(e: Dictionary) -> void:
+	e.phase = 2
+	e.speed *= 1.18
+	e.state = "recover"; e.timer = 0.9
+	e.move_cd = 0.7
+	show_message("VESPER THORN SCREAMS!")
+	shake = maxf(shake, 11.0)
+	hitstop = maxf(hitstop, 0.07)
+	spawn_particles(e.pos + Vector2(0, -30), Color(0.94, 0.88, 0.74), 42, 380.0)
+	thorn_scream(e)
+
+func thorn_scream(e: Dictionary) -> void:
+	play_sound("bone_scream", "sting")
+	scream_rings.append({"pos": e.pos + Vector2(0, -16), "r": 70.0, "t": 0.0, "hit": false})
+
+func update_boss_hazards(delta: float) -> void:
+	for sp in bone_spikes:
+		sp.t -= delta
+		if not sp.active and sp.t <= 0.0:
+			sp.active = true
+			sp.t = TUNE.thorn_spike_active
+			play_sound("bone_erupt")
+			spawn_particles(sp.pos, Color(0.9, 0.82, 0.66), 10, 240.0)
+			shake = maxf(shake, 3.5)
+		if sp.active and not sp.hit and player.pos.distance_to(sp.pos) < 48.0:
+			sp.hit = true
+			if player.parry_t > 0.0:
+				on_parry_success()
+			else:
+				damage_player(TUNE.thorn_spike_damage, "Vesper Thorn")
+	bone_spikes = bone_spikes.filter(func(sp): return sp.t > 0.0)
+	for rg in scream_rings:
+		rg.t += delta
+		rg.r += 430.0 * delta
+		if not rg.hit and absf(player.pos.distance_to(rg.pos) - rg.r) < 34.0:
+			rg.hit = true
+			if player.parry_t > 0.0:
+				on_parry_success()
+			else:
+				damage_player(TUNE.thorn_scream_damage, "Vesper Thorn")
+	scream_rings = scream_rings.filter(func(rg): return rg.r < 430.0)
+
 func enemy_strike(e: Dictionary, dir: Vector2, dist: float) -> void:
 	match e.kind:
 		"warrior", "brute":
@@ -924,7 +1118,7 @@ func enemy_strike(e: Dictionary, dir: Vector2, dist: float) -> void:
 
 func fire_projectile(e: Dictionary, dir: Vector2, magic: bool, speed: float) -> void:
 	projectiles.append({"pos": e.pos + dir * (e.radius + 6), "vel": dir * speed,
-		"magic": magic, "friendly": false, "damage": e.damage, "t": 3.0, "kind": e.kind})
+		"magic": magic, "friendly": false, "damage": e.damage, "t": 3.0, "kind": e.kind, "shard": false})
 	play_sound("shoot")
 
 func update_projectiles(delta: float) -> void:
@@ -951,7 +1145,7 @@ func update_projectiles(delta: float) -> void:
 				elif player.dash_t > 0.0:
 					pass # slips past during i-frames
 				else:
-					damage_player(p.damage, p.kind)
+					damage_player(p.damage, "Vesper Thorn" if p.kind == "thorn" else p.kind)
 					p.t = 0.0
 		if not ARENA.grow(30).has_point(p.pos):
 			p.t = 0.0
@@ -1036,6 +1230,13 @@ func _make_sounds() -> void:
 	sounds["thump"] = _sweep(95.0, 42.0, 0.22, 0.65, false)
 	sounds["cleave"] = _sweep(540.0, 65.0, 0.30, 0.62, true)
 	sounds["cleave_wind"] = _sweep(130.0, 430.0, 0.22, 0.30, true)
+	sounds["bone_crack"] = _sweep(900.0, 180.0, 0.28, 0.5, true)
+	sounds["bone_erupt"] = _sweep(140.0, 720.0, 0.24, 0.62, true)
+	sounds["bone_rattle"] = _sweep(1500.0, 900.0, 0.2, 0.35, true)
+	sounds["shard_throw"] = _sweep(1900.0, 700.0, 0.18, 0.4, true)
+	sounds["lance_wind"] = _sweep(220.0, 660.0, 0.5, 0.32, true)
+	sounds["lance_whoosh"] = _sweep(880.0, 120.0, 0.3, 0.55, true)
+	sounds["bone_scream"] = _sweep(620.0, 1750.0, 0.62, 0.6, false)
 	for i in range(10):
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -1095,7 +1296,7 @@ func _play_one(name: String) -> void:
 	for p in audio_players:
 		if not p.playing:
 			p.stream = sounds[name]
-			p.pitch_scale = 1.0 if name in ["vacuum", "dash_low", "thump", "cleave", "cleave_wind"] else rng.randf_range(0.92, 1.08)
+			p.pitch_scale = 1.0 if name in ["vacuum", "dash_low", "thump", "cleave", "cleave_wind", "bone_crack", "bone_erupt", "bone_scream", "lance_whoosh"] else rng.randf_range(0.92, 1.08)
 			p.volume_db = linear_to_db(maxf(volume, 0.01))
 			p.play()
 			return
@@ -1247,6 +1448,7 @@ func _draw() -> void:
 			var cd := Vector2(cos(ang), sin(ang) * 0.72)
 			draw_line(c.pos, c.pos + cd * (46.0 + _hash2(i, 3) * 52.0), Color(0.04, 0.03, 0.03, 0.85 * ca), 5)
 			draw_line(c.pos + cd * 30.0, c.pos + cd * 58.0 + cd.orthogonal() * 14.0, Color(0.04, 0.03, 0.03, 0.7 * ca), 3.5)
+	_draw_boss_hazards()
 	# y-sorted fighters
 	var draw_list: Array = []
 	for e in enemies:
@@ -1287,16 +1489,27 @@ func _draw() -> void:
 				draw_arc(player.pos + Vector2(0, -16), 52 + pulse * 6, 0, TAU, 40, Color(1.5, 1.15, 0.35, 0.55 + pulse * 0.4), 4)
 		else:
 			var e: Dictionary = item.e
+			var epose := ""
+			if e.kind == "thorn":
+				epose = ("thorn2:" if e.phase == 2 else "thorn:") + e.state + ":" + e.attack_kind
 			draw_fighter(e.pos, e.radius, e.color, (player.pos - e.pos).normalized(),
-				e.walk, e.flash, e.fade, e.kind, e.state == "windup")
-			if not e.dead and e.hp < e.max_hp and e.kind != "brute":
+				e.walk, e.flash, e.fade, e.kind, e.state in ["windup", "thorn_windup"], epose)
+			if not e.dead and e.hp < e.max_hp and e.kind not in ["brute", "thorn"]:
 				var w: float = e.radius * 2.0
 				draw_rect(Rect2(e.pos + Vector2(-w / 2, -e.radius - 34), Vector2(w, 6)), Color(0, 0, 0, 0.6))
 				draw_rect(Rect2(e.pos + Vector2(-w / 2, -e.radius - 34), Vector2(w * clampf(e.hp / e.max_hp, 0, 1), 6)), Color(1.05, 0.38, 0.32))
 	_draw_walls_front()
 	# projectiles with glow + trails
 	for p in projectiles:
-		if p.magic:
+		if p.get("shard", false):
+			var d: Vector2 = p.vel.normalized()
+			var perp := d.orthogonal()
+			var scol := Color(0.55, 0.95, 1.25) if p.friendly else Color(1.02, 0.95, 0.82)
+			_glow(p.pos, 30, Color(0.85, 0.75, 1.1, 0.35))
+			draw_line(p.pos - d * 42.0, p.pos, Color(0.8, 0.7, 1.05, 0.55), 5)
+			draw_colored_polygon(PackedVector2Array([p.pos + d * 24, p.pos - d * 14 + perp * 9, p.pos - d * 6, p.pos - d * 14 - perp * 9]), scol)
+			draw_line(p.pos + d * 24, p.pos - d * 6, Color(1.2, 1.15, 1.0), 3)
+		elif p.magic:
 			var col := Color(0.45, 0.95, 1.3) if p.friendly else Color(1.05, 0.45, 1.3)
 			_glow(p.pos, 34, Color(col.r, col.g, col.b, 0.4))
 			if p.friendly:
@@ -1345,7 +1558,7 @@ func _draw() -> void:
 		draw_rect(Rect2(0, 150, W, 92), Color(0.05, 0.02, 0.02, 0.72 * ba))
 		draw_rect(Rect2(0, 150, W, 3), Color(1.3, 0.55, 0.18, ba))
 		draw_rect(Rect2(0, 239, W, 3), Color(1.3, 0.55, 0.18, ba))
-		center_text("⚔  BRUTE KING  ⚔", 212, 52, Color(1.25, 0.72, 0.3, ba))
+		center_text("⚔  " + boss_name + "  ⚔", 212, 52, Color(boss_color.r, boss_color.g, boss_color.b, ba))
 	if fade_t > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0, 0, 0, clampf(fade_t / 0.45, 0, 1) * 0.85))
 	match state:
@@ -1354,6 +1567,50 @@ func _draw() -> void:
 		"blessing": draw_blessing()
 		"shop": draw_shop()
 		"dead": draw_dead()
+
+
+func _draw_boss_hazards() -> void:
+	# Bone spikes: pale crack diamonds telegraph, then ivory cones erupt. No red boxes.
+	for sp in bone_spikes:
+		var pos: Vector2 = sp.pos
+		if not sp.active:
+			var u: float = 1.0 - clampf(sp.t / TUNE.thorn_spike_tele, 0.0, 1.0)
+			var pulse := 0.65 + 0.35 * sin(time_global * 18.0 + float(sp.seed))
+			draw_colored_polygon(_diamond(pos, 92, 46), Color(0.05, 0.03, 0.08, 0.55))
+			draw_polyline(PackedVector2Array([pos + Vector2(0, -23), pos + Vector2(46, 0), pos + Vector2(0, 23), pos + Vector2(-46, 0), pos + Vector2(0, -23)]),
+				Color(0.95, 0.88, 0.70, pulse), 3.5)
+			for i in range(6):
+				var a: float = float(sp.seed) + TAU * float(i) / 6.0
+				var d := Vector2(cos(a), sin(a) * 0.5)
+				draw_line(pos, pos + d * (24.0 + u * 30.0), Color(0.03, 0.02, 0.04, 0.9), 4)
+			# warning nub rises as eruption nears
+			draw_colored_polygon(PackedVector2Array([pos + Vector2(-9, 4), pos + Vector2(9, 4), pos + Vector2(0, -6.0 - u * 20.0)]),
+				Color(0.92, 0.86, 0.72, 0.95))
+		else:
+			var u2: float = clampf(sp.t / TUNE.thorn_spike_active, 0.0, 1.0)
+			var hgt: float = 118.0 * clampf(sin(PI * clampf(1.0 - u2 + 0.18, 0.0, 1.0)), 0.55, 1.0)
+			draw_colored_polygon(_diamond(pos + Vector2(0, 8), 96, 44), Color(0, 0, 0, 0.45))
+			for k in range(3):
+				var off := Vector2((float(k) - 1.0) * 22.0, absf(float(k) - 1.0) * 7.0)
+				var hh := hgt * (1.0 - absf(float(k) - 1.0) * 0.28)
+				var lean := sin(float(sp.seed) + float(k)) * 10.0
+				draw_colored_polygon(PackedVector2Array([pos + off + Vector2(-15, 6), pos + off + Vector2(15, 6),
+					pos + off + Vector2(lean, -hh)]), Color(0.72, 0.64, 0.52))
+				draw_colored_polygon(PackedVector2Array([pos + off + Vector2(-15, 6), pos + off + Vector2(0, 6),
+					pos + off + Vector2(lean, -hh)]), Color(1.02, 0.95, 0.82))
+				draw_line(pos + off + Vector2(lean, -hh), pos + off + Vector2(-4, -hh * 0.45), Color(1.2, 1.12, 0.95), 3)
+	# Scream shockwave: expanding ivory/violet double ring — dash or parry through it.
+	for rg in scream_rings:
+		var a: float = clampf(1.0 - rg.r / 430.0, 0.0, 1.0)
+		for ring in range(3):
+			var rr: float = rg.r - ring * 16.0
+			if rr <= 4.0: continue
+			var pts := PackedVector2Array()
+			for i in range(49):
+				var ang := TAU * float(i) / 48.0
+				pts.append(rg.pos + Vector2(cos(ang) * rr, sin(ang) * rr * 0.78))
+			draw_polyline(pts, Color(0.98, 0.90, 0.78, a * (0.95 - ring * 0.25)), 8.0 - ring * 2.0)
+			draw_polyline(pts, Color(0.72, 0.45, 1.1, a * 0.5), 3.0)
 
 func _draw_floor() -> void:
 	# raised platform slab
@@ -1438,6 +1695,9 @@ func _draw_walls_front() -> void:
 
 func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, walk: float, flash: float, alpha: float, kind: String, windup: bool, pose: String = "", stretch: float = 0.0) -> void:
 	if alpha <= 0.0:
+		return
+	if kind == "thorn":
+		_draw_thorn(pos, radius, facing, walk, flash, alpha, windup, pose)
 		return
 	var r := radius * 1.18
 	var col := Color(color, alpha)
@@ -1550,6 +1810,123 @@ func draw_fighter(pos: Vector2, radius: float, color: Color, facing: Vector2, wa
 	draw_line(body + Vector2(-tw * 0.9, -r * 0.45), body + Vector2(-tw * 1.25, r * 0.25), col.darkened(0.3), 9)
 
 
+# Vesper Thorn — ORIGINAL design: plum dancer coat, ivory bob + single bone horn,
+# segmented bone lance. No face markings. Phase 2: back spikes + spiked hair + scream mouth.
+func _draw_thorn(pos: Vector2, radius: float, facing: Vector2, walk: float, flash: float, alpha: float, windup: bool, pose: String) -> void:
+	var phase2 := pose.begins_with("thorn2")
+	var r := radius * 1.22
+	var bob := absf(sin(walk)) * -5.0
+	var side: Vector2 = facing.orthogonal()
+	var body := pos + Vector2(0, bob - r * 0.62)
+	var plum := Color(0.34, 0.18, 0.46, alpha)
+	var plum_dark := Color(0.20, 0.10, 0.30, alpha)
+	var ivory := Color(1.0, 0.94, 0.82, alpha)
+	var bone_shadow := Color(0.72, 0.64, 0.52, alpha)
+	var skin := Color(0.90, 0.74, 0.62, alpha)
+	if flash > 0.0:
+		plum = Color(1.25, 1.25, 1.25, alpha); plum_dark = plum; ivory = plum
+	# shadow + pale aura ring (boss readability)
+	draw_colored_polygon(_diamond(pos + Vector2(0, r * 0.95), r * 2.3, r * 0.66), Color(0, 0, 0, 0.45 * alpha))
+	draw_arc(pos + Vector2(0, r * 0.55), r * 1.18, 0, TAU, 40, Color(0.85, 0.72, 1.1, 0.35 * alpha), 3)
+	_glow(body, r * 2.0, Color(0.62, 0.45, 0.95, 0.20 * alpha))
+	# phase 2 back bone spikes (behind body)
+	if phase2:
+		for i in range(5):
+			var u := float(i) / 4.0
+			var base: Vector2 = body - facing * r * 0.35 + side * lerpf(-r * 0.75, r * 0.75, u) + Vector2(0, -r * 0.25 + absf(u - 0.5) * r * 0.7)
+			var tip2: Vector2 = base - facing * r * 0.55 + Vector2(0, -r * (1.15 - absf(u - 0.5) * 0.9))
+			draw_colored_polygon(PackedVector2Array([base + side * 10, base - side * 10, tip2]), bone_shadow)
+			draw_colored_polygon(PackedVector2Array([base + side * 10, base, tip2]), ivory)
+	# flowing coat tails (dancer silhouette)
+	var sway := sin(time_global * 5.5 + walk) * 9.0
+	for sgn in [1.0, -1.0]:
+		draw_colored_polygon(PackedVector2Array([
+			body + side * r * 0.62 * sgn + Vector2(0, r * 0.2),
+			body + side * r * 0.15 * sgn + Vector2(0, r * 0.55),
+			body - facing * r * 1.15 + side * r * 0.95 * sgn + Vector2(sway * sgn, r * 1.25)]),
+			plum_dark if sgn > 0.0 else plum)
+	# dancer legs: one planted, one extended (en pointe read)
+	var leg_swing := sin(walk) * r * 0.42
+	var hip_l: Vector2 = body + side * r * 0.30 + Vector2(0, r * 0.72)
+	var foot_l: Vector2 = hip_l + facing * leg_swing + Vector2(0, r * 0.62)
+	var hip_r: Vector2 = body - side * r * 0.30 + Vector2(0, r * 0.72)
+	var foot_r: Vector2 = hip_r - facing * r * 0.55 + Vector2(0, r * 0.30)
+	draw_line(hip_l, foot_l, skin.darkened(0.15), 9)
+	draw_line(hip_r, foot_r, skin.darkened(0.25), 9)
+	draw_circle(foot_l, 6, plum_dark)
+	draw_circle(foot_r, 6, plum_dark)
+	# torso: fitted plum bodice, ivory sash diagonal
+	var tw := r * 0.78
+	var torso := PackedVector2Array([body + Vector2(-tw, -r * 0.58), body + Vector2(tw, -r * 0.58),
+		body + Vector2(tw * 0.62, r * 0.82), body + Vector2(-tw * 0.62, r * 0.82)])
+	draw_colored_polygon(torso, plum)
+	draw_colored_polygon(PackedVector2Array([body + Vector2(0, -r * 0.58), body + Vector2(tw, -r * 0.58),
+		body + Vector2(tw * 0.62, r * 0.82), body + Vector2(0, r * 0.82)]), plum_dark)
+	draw_line(body + Vector2(-tw * 0.8, -r * 0.42), body + Vector2(tw * 0.62, r * 0.55), ivory, 9)
+	draw_circle(body + facing * r * 0.18 + Vector2(0, -r * 0.18), r * 0.17, Color(0.85, 0.55, 1.2, alpha))
+	draw_circle(body + Vector2(-tw, -r * 0.52), r * 0.30, plum_dark)
+	draw_circle(body + Vector2(tw, -r * 0.52), r * 0.30, plum_dark)
+	# head: pale, ivory bob (asymmetric), single bone horn — no markings
+	var head := body + Vector2(facing.x * 3, -r * 1.14 + bob * 0.4)
+	draw_circle(head, r * 0.47, skin)
+	# hair mass behind + bob sides
+	draw_arc(head + Vector2(0, -4), r * 0.56, PI * 0.75, PI * 2.25, 24, Color(0.78, 0.80, 0.92, alpha), 17)
+	draw_line(head + Vector2(-r * 0.52, -r * 0.25), head + Vector2(-r * 0.58, r * 0.52), Color(0.92, 0.90, 0.96, alpha), 13)
+	draw_line(head + Vector2(r * 0.52, -r * 0.25), head + Vector2(r * 0.46, r * 0.30), Color(0.85, 0.83, 0.92, alpha), 11)
+	if phase2:
+		# hair spikes up in enrage
+		for i in range(6):
+			var a := lerpf(PI * 1.05, PI * 1.95, float(i) / 5.0)
+			var hb: Vector2 = head + Vector2(cos(a), sin(a)) * r * 0.48
+			draw_colored_polygon(PackedVector2Array([hb + Vector2(-8, 0), hb + Vector2(8, 0),
+				hb + Vector2(cos(a) * r * 0.75, sin(a) * r * 0.95 - r * 0.35)]), Color(0.94, 0.92, 0.98, alpha))
+	# single curved bone horn (original asymmetry)
+	var horn_base: Vector2 = head + Vector2(r * 0.34, -r * 0.42)
+	draw_colored_polygon(PackedVector2Array([horn_base + Vector2(-9, 4), horn_base + Vector2(10, 2),
+		horn_base + Vector2(r * 0.42, -r * 0.95)]), bone_shadow)
+	draw_colored_polygon(PackedVector2Array([horn_base + Vector2(-9, 4), horn_base + Vector2(1, 2),
+		horn_base + Vector2(r * 0.42, -r * 0.95)]), ivory)
+	# eyes + mouth: calm -> enraged scream
+	var eye_col := Color(0.55, 0.30, 0.85, alpha) if not phase2 else Color(1.25, 0.35, 0.75, alpha)
+	draw_circle(head + facing * r * 0.30 + side * r * 0.21, 4.2, eye_col)
+	draw_circle(head + facing * r * 0.30 - side * r * 0.21, 4.2, eye_col)
+	var mouth: Vector2 = head + facing * r * 0.34 + Vector2(0, r * 0.24)
+	if phase2 or "scream" in pose:
+		draw_circle(mouth, r * 0.17, Color(0.35, 0.06, 0.12, alpha))
+		draw_arc(mouth, r * 0.17, 0, TAU, 18, ivory, 3)
+	else:
+		draw_line(mouth + side * -7, mouth + side * 7, Color(0.45, 0.25, 0.30, alpha), 3)
+	# arms + segmented bone lance (long, barbed, held diagonal; raised on windup)
+	var hand: Vector2 = body + side * r * 0.92 + facing * r * 0.35 + Vector2(0, r * 0.28)
+	var lance_dir := facing.rotated(0.30)
+	if windup:
+		hand = body + Vector2(side.x * r * 0.4, -r * 1.55)
+		lance_dir = Vector2(facing.x * 0.35, -1).normalized()
+		_glow(body, r * 1.9, Color(0.9, 0.75, 1.15, 0.22 * alpha))
+		draw_string(font, head + Vector2(-6, -r * 1.55), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 36, Color(0.95, 0.85, 1.25, alpha))
+	if "thorn_lance" in pose:
+		lance_dir = facing
+		hand = body + facing * r * 0.55 + Vector2(0, -r * 0.1)
+	draw_line(body + Vector2(tw * 0.85, -r * 0.45), hand, skin.darkened(0.1), 9)
+	draw_line(body + Vector2(-tw * 0.85, -r * 0.45), body - side * r * 1.25 + facing * r * 0.15, skin.darkened(0.2), 9)
+	var lance_len := r * 3.1
+	var tip: Vector2 = hand + lance_dir * lance_len
+	var perp := lance_dir.orthogonal()
+	# shaft segments + barbs
+	for i in range(7):
+		var u := float(i) / 6.0
+		var seg: Vector2 = hand.lerp(tip, u)
+		var wdt := lerpf(8.0, 3.0, u)
+		draw_line(seg - perp * wdt, seg + perp * wdt, bone_shadow, 5)
+		if i > 0 and i < 6:
+			draw_colored_polygon(PackedVector2Array([seg, seg + perp * (17.0 - u * 7.0) - lance_dir * 12, seg - lance_dir * 4]), ivory)
+			draw_colored_polygon(PackedVector2Array([seg, seg - perp * (17.0 - u * 7.0) - lance_dir * 12, seg - lance_dir * 4]), bone_shadow)
+	draw_line(hand - lance_dir * r * 0.55, tip, ivory, 7)
+	draw_line(hand - lance_dir * r * 0.55, tip, Color(1.15, 1.08, 0.95, alpha), 3)
+	draw_colored_polygon(PackedVector2Array([tip - perp * 9, tip + perp * 9, tip + lance_dir * r * 0.85]), ivory)
+	_glow(tip, 34, Color(0.85, 0.7, 1.15, 0.35 * alpha))
+
+
 func text(t: String, pos: Vector2, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
 	draw_string(font, pos, t, align, -1, size, color)
 
@@ -1589,11 +1966,16 @@ func draw_hud() -> void:
 		draw_rect(Rect2(980 + i * 44, 86, 36, 22), c)
 	# boss HP bar
 	for e in enemies:
-		if e.kind == "brute" and not e.dead and state == "play":
+		if e.kind in ["brute", "thorn"] and not e.dead and state == "play":
+			var bname := "VESPER THORN" + (" — ENRAGED" if e.kind == "thorn" and e.phase == 2 else "") if e.kind == "thorn" else "BRUTE KING"
+			var bcol := Color(0.52, 0.30, 0.82) if e.kind == "thorn" else Color(1.15, 0.42, 0.16)
 			draw_rect(Rect2(390, 86, 500, 26), Color(0, 0, 0, 0.65))
-			draw_rect(Rect2(393, 89, 494 * clampf(e.hp / e.max_hp, 0, 1), 20), Color(1.15, 0.42, 0.16))
-			draw_rect(Rect2(390, 86, 500, 26), Color(1.2, 0.7, 0.3), false, 2.5)
-			draw_string(font, Vector2(390, 80), "BRUTE KING", HORIZONTAL_ALIGNMENT_CENTER, 500, 20, Color(1.2, 0.78, 0.4))
+			draw_rect(Rect2(393, 89, 494 * clampf(e.hp / e.max_hp, 0, 1), 20), bcol)
+			if e.kind == "thorn":
+				var px := 393.0 + 494.0 * TUNE.thorn_phase2_at
+				draw_line(Vector2(px, 86), Vector2(px, 112), Color.WHITE, 3)
+			draw_rect(Rect2(390, 86, 500, 26), boss_color, false, 2.5)
+			draw_string(font, Vector2(390, 80), bname, HORIZONTAL_ALIGNMENT_CENTER, 500, 20, boss_color)
 	# cooldown pips
 	var cds := [["E parry", player.parry_cd], ["SPACE dash", player.dash_cd], ["Q vacuum", player.q_cd], ["RMB cleave", player.cleave_cd]]
 	for i in range(cds.size()):
@@ -1602,7 +1984,7 @@ func draw_hud() -> void:
 	if not blessings_owned.is_empty():
 		text("Blessings: " + ", ".join(blessings_owned), Vector2(660, 700), 18, Color(0.75, 0.85, 1))
 	if message_t > 0.0:
-		center_text(message, 120, 30, Color(1, 0.92, 0.6))
+		center_text(message, 146, 30, Color(1, 0.92, 0.6))
 
 func panel() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Vector2(W, H)), Color(0.03, 0.04, 0.07, 0.82))
@@ -1621,7 +2003,7 @@ func draw_title() -> void:
 func draw_pause() -> void:
 	panel()
 	center_text("PAUSED", 170, 56, Color.WHITE)
-	center_text("Done: combat, dungeon, blessings, shop, boss", 260, 24, Color(0.7, 1, 0.75))
+	center_text("Done: combat, dungeon, blessings, shop, 2 bosses", 260, 24, Color(0.7, 1, 0.75))
 	center_text("In progress: Godot art + sound polish", 300, 24, Color(1, 0.9, 0.6))
 	center_text("Not done: hub, online leaderboard, controller", 340, 24, Color(1, 0.65, 0.6))
 	center_text("Sound: %s · Volume %d%%  (M mute, +/- volume)" % ["OFF" if muted else "ON", int(volume * 100)], 420, 24, Color.WHITE)
@@ -1671,6 +2053,8 @@ func draw_dead() -> void:
 		tip = "Tip: dash across lava — no burn mid-dash."
 	elif killer == "brute":
 		tip = "Tip: bait the Brute swing, then punish."
+	elif killer == "Vesper Thorn":
+		tip = "Tip: move off the cracks. Parry her bone shards back!"
 	center_text(tip, 352, 24, Color(1, 0.9, 0.6))
 	center_text("BEST RUNS", 430, 26, Color(1, 0.85, 0.35))
 	for i in range(mini(scores.size(), 5)):
@@ -1775,7 +2159,7 @@ func run_smoke_tests() -> void:
 	# audio generated
 	check.call("synthesized sounds generated", sounds.size() >= 18)
 	check.call("fx layer with real lights", fx != null and fx.hero_light != null and fx.torch_lights.size() == 2)
-	check.call("visual overhaul version", VERSION == "ALPHA v0.5-godot")
+	check.call("thorn boss version", VERSION == "ALPHA v0.6-godot")
 	# --- Q vacuum vs dash ghosts vs E shield vs RMB cleave: three+ silhouettes ---
 	floor_num = 1
 	room_num = 1
@@ -1834,6 +2218,49 @@ func run_smoke_tests() -> void:
 	player.ex_cd = 0.0
 	player.tempest = 99.0
 	check.call("EX cleave blocked below full meter", not try_ex("click") and player.tempest == 99.0)
+	# --- Vesper Thorn boss: rotation, spike telegraph, parryable shards, phase 2 ---
+	check.call("boss rotation brute5 thorn10 brute15", boss_kind_for_floor(5) == "brute" and boss_kind_for_floor(10) == "thorn" and boss_kind_for_floor(15) == "brute" and boss_kind_for_floor(20) == "thorn")
+	floor_num = 10
+	room_num = 3
+	gen_room()
+	var thorn: Dictionary = {}
+	for en in enemies:
+		if en.kind == "thorn":
+			thorn = en
+	check.call("thorn boss on floor 10 + banner name", not thorn.is_empty() and boss_name == "VESPER THORN")
+	enemies = [thorn]
+	player.pos = Vector2(520, 400)
+	player.hp = 100.0
+	player.dash_t = 0.0
+	player.parry_t = 0.0
+	thorn.pos = Vector2(860, 400)
+	bone_spikes.clear()
+	start_bone_spikes(thorn, false)
+	var php2: float = player.hp
+	update_boss_hazards(0.1)
+	check.call("spike telegraph precedes damage", bone_spikes.size() >= 6 and player.hp == php2 and not bone_spikes[0].active)
+	# stand on a spike through eruption
+	player.pos = bone_spikes[bone_spikes.size() - 1].pos
+	for i in range(30):
+		update_boss_hazards(0.05)
+	check.call("spike eruption damages after telegraph", player.hp < php2)
+	# bone shards are parryable (magic) and reflect
+	player.pos = Vector2(520, 400)
+	player.parry_t = 0.28
+	player.aim = Vector2.RIGHT
+	projectiles.clear()
+	fire_bone_shard(thorn, Vector2.LEFT)
+	projectiles[0].pos = player.pos + Vector2(16, 0)
+	update_projectiles(0.016)
+	check.call("bone shard parryable + reflects", projectiles.size() == 1 and projectiles[0].friendly and projectiles[0].shard)
+	# phase 2 triggers once at low HP + scream ring
+	scream_rings.clear()
+	thorn.hp = thorn.max_hp * 0.5
+	damage_enemy(thorn, thorn.max_hp * 0.1, Vector2.ZERO)
+	check.call("phase 2 triggers + scream ring", thorn.phase == 2 and scream_rings.size() == 1)
+	var rings0 := scream_rings.size()
+	damage_enemy(thorn, 5.0, Vector2.ZERO)
+	check.call("phase 2 does not retrigger", scream_rings.size() == rings0)
 	print("SMOKE RESULT: %d/%d passed" % [counts[0], counts[1]])
 
 
@@ -2020,5 +2447,62 @@ func _run_screenshots() -> void:
 	try_cleave()
 	await get_tree().create_timer(0.27).timeout
 	await _snap("rmb-cleave.png")
+	# Vesper Thorn intro / spikes / phase 2
+	boss_banner_t = 0.0
+	projectiles.clear()
+	particles.clear()
+	state = "play"
+	floor_num = 10
+	room_num = 3
+	gen_room()
+	fade_t = 0.0
+	crates = crates.slice(0, 2)
+	lava_rects = [Rect2(190, 520, 170, 76)]
+	player.pos = Vector2(430, 420)
+	player.hp = 92.0
+	player.tempest = 58.0
+	player.dash_t = 0.0
+	player.q_t = 0.0
+	player.cleave_t = 0.0
+	var thorn_e: Dictionary = {}
+	for en in enemies:
+		if en.kind == "thorn":
+			thorn_e = en
+			en.pos = Vector2(850, 370)
+			en.state = "chase"
+			en.move_cd = 99.0
+		elif en.kind == "warrior":
+			en.pos = Vector2(700, 520)
+		else:
+			en.pos = Vector2(980, 500)
+	boss_banner_t = 2.0
+	message = ""
+	message_t = 0.0
+	await get_tree().create_timer(0.3).timeout
+	await _snap("thorn-intro.png")
+	boss_banner_t = 0.0
+	thorn_e.state = "thorn_windup"
+	thorn_e.attack_kind = "spikes"
+	thorn_e.timer = 9.0
+	start_bone_spikes(thorn_e, true)
+	await get_tree().create_timer(0.42).timeout
+	await _snap("thorn-spikes.png")
+	# eruption moment (staged active so proof is deterministic)
+	for i in range(bone_spikes.size()):
+		bone_spikes[i].active = true
+		bone_spikes[i].t = 0.30
+		bone_spikes[i].hit = true
+	await get_tree().create_timer(0.05).timeout
+	await _snap("thorn-erupt.png")
+	bone_spikes.clear()
+	thorn_e.hp = thorn_e.max_hp * 0.38
+	thorn_phase2(thorn_e)
+	thorn_e.state = "thorn_windup"
+	thorn_e.attack_kind = "scream"
+	thorn_e.timer = 9.0
+	player.pos = Vector2(560, 430)
+	player.hp = 88.0
+	await get_tree().create_timer(0.20).timeout
+	await _snap("thorn-phase2.png")
 	print("SHOTS DONE")
 	get_tree().quit()

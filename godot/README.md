@@ -1,4 +1,4 @@
-# Arena Brawler — Godot 4 port (ALPHA v0.5-godot ability silhouettes)
+# Arena Brawler — Godot 4 port (ALPHA v0.6-godot — Vesper Thorn boss)
 
 Top-down action roguelite, PC-first. Web version stays live at
 https://jose-gjun.github.io/Arena-Brawler/ — this folder is the Godot build.
@@ -29,10 +29,10 @@ A Web preset is included too (`build/web/index.html`).
 
 ## Status
 Done: core combat, dungeon rooms, lava, crates/chest/key, blessings,
-rest-stop shop, Brute boss, synthesized layered sound, death recap, local scores.
+rest-stop shop, Brute King (floor 5/15) + Vesper Thorn (floor 10/20, original bone-lance dancer: bone-spike eruptions, parryable bone shards, lance thrust, phase-2 scream ring), synthesized layered sound, death recap, local scores.
 v0.4 visuals: isometric diamond dungeon, walls/pillars/torches, real 2D lights +
 bloom, animated lava shader, GPU particles, articulated fighters, boss banner/HP bar.
-Screenshot proof in `screenshots/` (title/fight/ex/boss-or-shop/shop/q-vortex/dash-ghost/e-parry/rmb-cleave).
+Screenshot proof in `screenshots/` (title/fight/ex/boss-or-shop/shop/q-vortex/dash-ghost/e-parry/rmb-cleave/thorn-intro/thorn-spikes/thorn-erupt/thorn-phase2).
 Regenerate: `godot --path . --resolution 1280x720 -- --shots=/abs/dir`
 Not done yet: hub upgrades, Storm Warden, online leaderboard, controller,
 more EX polish.
