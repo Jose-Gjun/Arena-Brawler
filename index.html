@@ -271,6 +271,34 @@
     #endStats { grid-template-columns:repeat(2,1fr); }
     #tutHint { font-size:13.5px; gap:7px; }
   }
+
+  /* ALPHA v0.2: rest stop shop + status + fps */
+  #fpsBox { position:absolute; left:12px; bottom:calc(10px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px))); z-index:6;
+            font-size:11px; font-weight:800; letter-spacing:1px; color:rgba(191,233,255,.75); text-shadow:0 2px 4px #000; pointer-events:none; }
+  body.menu #fpsBox, body.touch #fpsBox { display:none; }
+  .statusBox { margin:12px auto 2px; max-width:440px; text-align:left; font-size:12.5px; line-height:1.55; font-weight:700; color:#c6d4f5;
+               background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.16); border-radius:12px; padding:9px 13px; }
+  .statusBox b { color:#ffd98a; }
+  #shopOverlay { position:absolute; inset:0; z-index:33; display:none; align-items:center; justify-content:center;
+                 background:rgba(4,6,14,.7); pointer-events:auto; }
+  #shopPanel { background:rgba(11,15,29,.97); border:2px solid rgba(255,217,138,.75); border-radius:18px;
+               padding:18px 20px; text-align:center; box-shadow:0 18px 50px rgba(0,0,0,.7);
+               width:min(640px,94vw); max-height:calc(100dvh - max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)) - 16px); overflow:auto; }
+  #shopPanel h2 { margin:0 0 2px; font-size:27px; color:#ffd98a; }
+  #shopPanel p { margin:4px 0 10px; color:#c6d4f5; font-size:14px; font-weight:700; }
+  #shopCoins { font-size:17px; font-weight:900; color:#ffe3a3; }
+  .shopGrid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:10px 0; }
+  .shopBtn { pointer-events:auto; cursor:pointer; border-radius:15px; padding:13px 9px; min-height:104px;
+             background:rgba(255,217,138,.09); border:2px solid rgba(255,217,138,.6); color:#fff; font-weight:900; font-size:15px; }
+  .shopBtn .shopIcon { display:block; font-size:26px; margin-bottom:5px; }
+  .shopBtn small { display:block; margin-top:5px; color:#c6d4f5; font-weight:700; font-size:12.5px; line-height:1.4; }
+  .shopBtn .price { display:block; margin-top:7px; color:#ffe3a3; font-size:14px; }
+  .shopBtn:disabled { opacity:.45; cursor:default; }
+  .shopBtn.cursed { border-color:#ff5470; background:rgba(255,84,112,.13); }
+  .shopBtn.cursed .price { color:#ffb3c2; }
+  #shopPanel .bigbtn { width:100%; }
+  @media (max-width:640px) { .shopGrid { grid-template-columns:1fr; } .shopBtn { min-height:0; padding:10px; }
+    #choiceBar { flex-wrap:wrap; justify-content:center; width:96vw; } .choice { padding:9px 12px; font-size:14px; } }
 </style>
 </head>
 <body class="menu">
@@ -293,8 +321,11 @@
   <button id="pauseBtn" aria-label="Pause (Esc)" title="Pause (Esc / P)">&#10073;&#10073;</button>
   <div id="pauseOverlay"><div id="pausePanel">
     <h2>PAUSED</h2>
-    <div class="versionTag">ALPHA v0.1</div>
+    <div class="versionTag">ALPHA v0.2</div>
     <p id="pauseInfo">Take a breath. The dungeon waits.</p>
+    <div class="statusBox"><b>Done:</b> combat, parry, dungeon, shop, 2 bosses, leaderboard<br>
+    <b>In progress:</b> balance, more relics<br>
+    <b>Not done:</b> Godot 4 PC port, online scores, music, story &middot; <span id="pauseFps">-- FPS</span></div>
     <button class="bigbtn" id="resumeBtn">&#9654; Resume</button>
     <button class="ghostbtn" id="restartBtn">Restart Run</button>
     <button class="ghostbtn" id="pauseHubBtn">Back to Hub</button>
@@ -308,6 +339,11 @@
       <div class="setRow"><div>Damage taken<small>Assist: lower = gentler enemies</small></div>
         <input type="range" id="setAssist" min="50" max="100" step="5" aria-label="Damage taken percent">
         <div class="setVal" id="setAssistVal">100%</div></div>
+      <div class="setRow"><div>Volume</div>
+        <input type="range" id="setVolume" min="0" max="100" step="5" aria-label="Volume percent">
+        <div class="setVal" id="setVolumeVal">80%</div></div>
+      <div class="setRow"><div>Quality<small>Particles + shake</small></div>
+        <button class="setToggle" id="setQuality">High</button></div>
       <div class="setRow"><div>Hit flash</div><button class="setToggle" id="setFlash">Full</button></div>
       <div class="setRow"><div>Damage numbers<small>Aggregated, off by default</small></div>
         <button class="setToggle" id="dmgToggleBtn">OFF</button></div>
@@ -321,6 +357,7 @@
     </div>
   </div></div>
   <div id="minimapWrap" title="Open map (pauses)" role="button" aria-label="Open map (pauses)" tabindex="0"><canvas id="minimap" width="352" height="308"></canvas><div id="minimapLabel">MAP &middot; M</div></div>
+  <div id="fpsBox"></div>
   <div id="comboBox"><div id="comboNum">x2</div><div id="comboPips">●●○○</div><div id="comboWord">COMBO</div></div>
   <div id="meterBox"><div id="meterLabel">TEMPEST</div><div id="meterOuter"><div id="meterFill"></div></div></div>
   <div id="mapOverlay" role="button" aria-label="Close map and resume"><div id="mapPanel">
@@ -357,12 +394,14 @@
 
   <div class="panel" id="startPanel">
     <h1><span class="gold">ARENA</span> BRAWLER</h1>
-    <div class="versionTag">ALPHA v0.1</div>
+    <div class="versionTag">ALPHA v0.2</div>
     <p>Isometric roguelite. Aim with your mouse, parry magic back at them, heal by playing bold.</p>
     <p id="startTutNote">First run teaches one move per room — skip anytime.</p>
     <button class="bigbtn" id="playBtn">&#9654; Enter the Hub</button>
     <button class="ghostbtn" id="startSettingsBtn">&#9881; Settings</button>
     <button class="ghostbtn" id="titleFeedbackBtn">&#9998; Feedback</button>
+    <div class="statusBox"><b>Done:</b> shop, blessing mutations, 2 bosses<br>
+    <b>In progress:</b> balance &middot; <b>Not done:</b> Godot 4 PC port, online scores, music</div>
     <div class="board" id="titleBoard"></div>
   </div>
 
@@ -394,9 +433,20 @@
     <div id="chestChoices"></div>
   </div></div>
 
+  <div id="shopOverlay"><div id="shopPanel">
+    <h2>&#9829; REST STOP</h2>
+    <div class="versionTag">ALPHA v0.2</div>
+    <p>Boss down. Breathe. Spend run coins &mdash; they vanish when you die.</p>
+    <div id="shopCoins"></div>
+    <div class="shopGrid" id="shopMain"></div>
+    <p style="margin:8px 0 0">Relic &mdash; pick 1 of 3</p>
+    <div class="shopGrid" id="shopRelics"></div>
+    <button class="bigbtn" id="shopCloseBtn">&#9654; Keep Going</button>
+  </div></div>
+
   <div id="feedbackOverlay"><div id="feedbackPanel">
     <h2>&#9998; Feedback</h2>
-    <div class="versionTag">ALPHA v0.1</div>
+    <div class="versionTag">ALPHA v0.2</div>
     <p>How was it? Copy the message and paste it in chat — takes 10 seconds, helps a ton.</p>
     <div class="rateRow">
       <button class="rateBtn" data-rating="Fun">Fun</button>
@@ -463,13 +513,13 @@ function storeGet(k) { try { return window.localStorage.getItem(k); } catch (e) 
 function storeSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
 var reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 var settings = { shake: reducedMotion ? 20 : 100, flash: reducedMotion ? 'reduced' : 'full',
-                 dmg: false, aim: false, assist: 100, binds: Object.assign({}, DEFAULT_BINDS) };
+                 dmg: false, aim: false, assist: 100, volume: 80, quality: 'high', binds: Object.assign({}, DEFAULT_BINDS) };
 (function loadSettings() {
   try {
     var raw = storeGet(SET_KEY);
     if (!raw) return;
     var saved = JSON.parse(raw);
-    ['shake','flash','dmg','aim','assist'].forEach(function (k) { if (saved[k] !== undefined) settings[k] = saved[k]; });
+    ['shake','flash','dmg','aim','assist','volume','quality'].forEach(function (k) { if (saved[k] !== undefined) settings[k] = saved[k]; });
     if (saved.binds) Object.keys(DEFAULT_BINDS).forEach(function (k) {
       if (typeof saved.binds[k] === 'string' && saved.binds[k]) settings.binds[k] = saved.binds[k];
     });
@@ -477,6 +527,8 @@ var settings = { shake: reducedMotion ? 20 : 100, flash: reducedMotion ? 'reduce
   settings.shake = clamp(+settings.shake || 0, 0, 100);
   settings.assist = clamp(+settings.assist || 100, 50, 100);
   if (['full','reduced','off'].indexOf(settings.flash) < 0) settings.flash = 'full';
+  settings.volume = clamp(+settings.volume === 0 ? 0 : (+settings.volume || 80), 0, 100);
+  if (['high','balanced','low'].indexOf(settings.quality) < 0) settings.quality = 'high';
 })();
 function saveSettings() { storeSet(SET_KEY, JSON.stringify(settings)); }
 function keyLabel(k) {
@@ -495,19 +547,23 @@ var tutorialDone = storeGet(TUT_KEY) === '1';
 function setTutorialDone() { tutorialDone = true; storeSet(TUT_KEY, '1'); }
 
 /* ============ audio (synth) ============ */
-var AC = null, muted = false;
+var AC = null, muted = false, masterGain = null;
 function audio() {
   if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (AC && !masterGain) { masterGain = AC.createGain(); masterGain.connect(AC.destination); }
+  if (masterGain) masterGain.gain.value = muted ? 0 : settings.volume / 100;
   if (AC && AC.state === 'suspended') AC.resume();
   return AC;
 }
+window.addEventListener('pointerdown', function () { audio(); }, { once: true });
+window.addEventListener('keydown', function () { audio(); }, { once: true });
 function tone(f0, f1, dur, type, vol) {
   if (muted || !audio()) return;
   var t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
   o.type = type || 'sine'; o.frequency.setValueAtTime(f0, t);
   o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
   g.gain.setValueAtTime(vol || 0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur);
+  o.connect(g); g.connect(masterGain || AC.destination); o.start(t); o.stop(t + dur);
 }
 function noiseHit(dur, vol, freq) {
   if (muted || !audio()) return;
@@ -517,7 +573,7 @@ function noiseHit(dur, vol, freq) {
   var src = AC.createBufferSource(); src.buffer = buf;
   var f = AC.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq || 1800;
   var g = AC.createGain(); g.gain.value = vol || 0.15;
-  src.connect(f); f.connect(g); g.connect(AC.destination); src.start(t);
+  src.connect(f); f.connect(g); g.connect(masterGain || AC.destination); src.start(t);
 }
 var SFX = {
   slash: function (step) { noiseHit(0.12, 0.10, 2200 + (step || 0) * 550); if (step) tone(520 + step * 190, 900 + step * 240, 0.09, 'triangle', 0.05); },
@@ -589,18 +645,29 @@ var SFX = {
     noiseHit(0.3, 0.1, 2400);
   },
   clear: function () { tone(523, 523, 0.14, 'triangle', 0.13); setTimeout(function(){tone(659,659,0.14,'triangle',0.13);},110); setTimeout(function(){tone(784,784,0.24,'triangle',0.15);},220); },
+  reflect: function () { tone(1100, 2200, 0.18, 'triangle', 0.15); tone(2200, 3300, 0.14, 'sine', 0.09); noiseHit(0.08, 0.08, 4200); },
+  shopBuy: function () { tone(1320, 1760, 0.12, 'sine', 0.12); setTimeout(function(){tone(1760,2349,0.16,'sine',0.11);},80); noiseHit(0.07,0.07,5200); },
+  cursed: function () { tone(220, 110, 0.55, 'sawtooth', 0.14); tone(233, 116, 0.55, 'triangle', 0.12); noiseHit(0.4,0.1,500); },
+  bossRoar: function () { tone(90, 45, 0.8, 'sawtooth', 0.24); tone(180, 70, 0.7, 'square', 0.1); noiseHit(0.6,0.18,260); },
+  storm: function () { noiseHit(0.18,0.16,3600); tone(2400,500,0.22,'square',0.07); tone(120,45,0.3,'sine',0.2); },
+  denied: function () { tone(220,160,0.14,'square',0.08); },
   die: function () { tone(400, 60, 0.7, 'sawtooth', 0.14); }
 };
 document.getElementById('muteBtn').addEventListener('click', function () {
-  muted = !muted; this.innerHTML = muted ? '&#215;' : '&#9834;';
+  muted = !muted; this.innerHTML = muted ? '&#215;' : '&#9834;'; audio();
 });
 
-/* ============ game state ============ */
+/* ============ game state ============
+   Tuning lives in data tables for a later Godot 4 PC port:
+   ELEMENTS (blessings), spawnEnemy base table (enemies), enemyComp
+   (floor packs), CHEST_REWARDS / SHOP_RELICS (relics), stats()
+   (player numbers), THEMES (room colors). Port = copy tables,
+   rewrite update/draw in GDScript. */
 var ELEMENTS = {
-  mountain: { name: 'Mountain', icon: '\u25B2', color: '#c9a86a', desc: '+18 max HP, bigger Nova' },
-  river:    { name: 'River',    icon: '~', color: '#4db8ff', desc: 'Faster, dash recharges quicker, heals more' },
-  fire:     { name: 'Fire',     icon: '*', color: '#ff7a45', desc: '+8% damage, hits set enemies burning' },
-  tech:     { name: 'Tech',     icon: '\u25CE', color: '#c07dff', desc: 'Hits chain lightning, ult recharges faster' }
+  mountain: { name: 'Mountain', icon: '\u25B2', color: '#c9a86a', desc: '+HP \u00B7 parry shockwave' },
+  river:    { name: 'River',    icon: '~', color: '#4db8ff', desc: 'Fast \u00B7 dash leaves slow trail' },
+  fire:     { name: 'Fire',     icon: '*', color: '#ff7a45', desc: '+DMG \u00B7 finisher explodes + burns' },
+  tech:     { name: 'Tech',     icon: '\u25CE', color: '#c07dff', desc: 'Q chains lightning \u00B7 ult faster' }
 };
 var THEMES = {
   hub:      { floorA:'#8f8268', floorB:'#7e7159', edge:'#241d14', accent:'#ffd98a', wallTop:'#a2937a', wallL:'#5c5142', wallR:'#71634e' },
@@ -729,7 +796,7 @@ var PICKUP_SPOTS = [
   { x: 205, y: 225 }, { x: 2655, y: 225 }, { x: 205, y: 1455 },
   { x: 2655, y: 1455 }, { x: 1350, y: 185 }
 ];
-var PORTAL_SPOTS = [{ x: 1210, y: 310 }, { x: 1490, y: 310 }, { x: 1350, y: 2220 }];
+var PORTAL_SPOTS = [{ x: 1120, y: 310 }, { x: 1350, y: 310 }, { x: 1580, y: 310 }, { x: 1350, y: 2220 }];
 function hazardSpotOK(x, y, r, type) {
   var eff = type === 'lava' ? r * 1.05 : type === 'whirl' ? r * 1.1 : r;
   if (!isWalkable(x, y, r * 0.45)) return false;
@@ -939,7 +1006,7 @@ var G = {
   meter: 0, meterIdle: 9, meterCharged: false,
   runTime: 0, bestCombo: 0, runWood: 0, runStone: 0, coins: 0, drops: [], chests: [], chestChoice: false,
   keys: 0, keySource: null, spawnCounts: {},
-  relicHp: 0, relicTempest: 1,
+  relicHp: 0, relicTempest: 1, relicDash: 1, relicEmber: 0, curseHp: 0, curseDmg: 1, trails: [], strikes: [], shopOpen: false, shop: null, nextPicks: null, fps: 0,
   lastHurt: null, lastDeath: null, dmgAgg: {},
   tut: { active: false, room: 0, steps: [], idx: 0, showing: false, contextKey: null, contextT: 0 }
 };
@@ -947,10 +1014,10 @@ var P = null;
 function stats() {
   var b = G.blessings;
   return {
-    maxHp: 100 + G.hut * 15 + b.mountain * 18 + (G.relicHp || 0),
-    dmgMul: 1 + G.bench * 0.12 + b.fire * 0.08,
+    maxHp: Math.max(40, 100 + G.hut * 15 + b.mountain * 18 + (G.relicHp || 0) - (G.curseHp || 0)),
+    dmgMul: (1 + G.bench * 0.12 + b.fire * 0.08) * (G.curseDmg || 1),
     speed: 248 * (1 + b.river * 0.06),
-    dashCd: Math.max(0.7, 1.5 * (1 - b.river * 0.1)),
+    dashCd: Math.max(0.55, 1.5 * (1 - b.river * 0.1) * (G.relicDash || 1)),
     parryHeal: 7 + b.river * 2,
     dodgeHeal: 5 + b.river * 2,
     novaR: 135 + b.mountain * 20,
@@ -1002,6 +1069,7 @@ window.addEventListener('keydown', function (e) {
   if (k === b.parry) tryParry();
   if (k === '1' && G.state === 'cleared' && G.portals[0]) choosePortal(G.portals[0]);
   if (k === '2' && G.state === 'cleared' && G.portals[1]) choosePortal(G.portals[1]);
+  if (k === '3' && G.state === 'cleared' && G.portals[2]) choosePortal(G.portals[2]);
   if (k === 'f' && G.state === 'hub') startRun();
   if (k === b.map || k === 'tab') { e.preventDefault(); if (!G.paused) toggleMap(); }
   if (k === b.pause || (k === 'escape' && b.pause !== 'escape')) {
@@ -1053,7 +1121,7 @@ function togglePause(force) {
   if (open) {
     document.getElementById('pauseInfo').textContent =
       (G.state === 'menu' ? 'Settings' : G.state === 'hub' ? 'In your hub' : 'Room ' + G.room) +
-      ' \u00B7 HP ' + Math.ceil(P.hp) + ' \u00B7 Wood ' + G.wood + ' \u00B7 Stone ' + G.stone;
+      ' \u00B7 HP ' + Math.ceil(P.hp) + ' \u00B7 \u25C9 ' + G.coins + ' \u00B7 Wood ' + G.wood + ' \u00B7 Stone ' + G.stone;
     SFX.mapOpen();
   } else SFX.mapClose();
 }
@@ -1094,7 +1162,9 @@ document.getElementById('replayTutBtn').addEventListener('click', function () {
 })();
 
 /* ============ helpers: fx ============ */
+function particleScale() { return settings.quality === 'low' ? 0.35 : settings.quality === 'balanced' ? 0.65 : 1; }
 function burst(x, y, n, color, speed, life, size, z) {
+  n = Math.max(1, Math.round(n * particleScale()));
   for (var i = 0; i < n; i++) {
     var a = Math.random() * Math.PI * 2, s = rand(speed * 0.3, speed);
     G.particles.push({ x: x, y: y, z: (z || 26) + rand(-8, 14), vx: Math.cos(a) * s, vy: Math.sin(a) * s,
@@ -1102,6 +1172,7 @@ function burst(x, y, n, color, speed, life, size, z) {
   }
 }
 function dust(x, y, n, spread) {
+  n = Math.max(1, Math.round(n * particleScale()));
   for (var i = 0; i < n; i++) {
     var a = Math.random() * Math.PI * 2, d = rand(0, spread || 30);
     G.particles.push({ x: x + Math.cos(a) * d, y: y + Math.sin(a) * d, z: rand(2, 12),
@@ -1134,7 +1205,7 @@ function dmgFloater(x, y, text, color, big, target) {
 /* Directional camera kick: one offset for the whole frame, thrown along
    the hit direction (world angle -> screen direction), oscillating out. */
 function kickShake(amp, ang) {
-  amp *= settings.shake / 100;
+  amp *= settings.shake / 100 * (settings.quality === 'low' ? 0.4 : settings.quality === 'balanced' ? 0.7 : 1);
   if (amp <= 0.01) return;
   if (amp < G.shake * 0.65) return; /* a bigger shake already owns the camera */
   var dx = (Math.cos(ang) - Math.sin(ang)) * ISO_X;
@@ -1401,7 +1472,7 @@ function addPickups() {
 }
 function baseRoom(theme) {
   G.theme = theme; G.enemies = []; G.projectiles = []; G.portals = []; G.pickups = []; G.drops = [];
-  G.obstacles = []; G.hazards = []; G.chests = []; G.bossRef = null; G.bossSummoned = 0;
+  G.obstacles = []; G.hazards = []; G.chests = []; G.bossRef = null; G.bossSummoned = 0; G.trails = []; G.strikes = [];
   G.particles = []; G.floaters = []; G.slashes = [];
   G.shake = 0; G.shakeX = 0; G.shakeY = 0; G.hitstop = 0;
   G.queue = []; G.waveT = 0; G.locked = false; G.lockDone = false; G.lockRoom = false;
@@ -1756,8 +1827,13 @@ function spawnEnemy(type, x, y) {
     /* early rooms: plain wooden arrows. Room 3+: flame / frost (magic) */
     arrowKind: type === 'ranger' ? (G.room <= 2 ? 'wood' : (Math.random() < 0.5 ? 'flame' : 'frost')) : null
   };
+  if (type === 'boss' && G.room % 10 === 0) {
+    /* Storm Warden: distinct boss variant, not a recolor */
+    e.variant = 'storm'; e.color = '#7d5cff'; e.dark = '#3c2a8c';
+    e.hp *= 1.15; e.maxHp = e.hp; e.speed *= 1.12; e.stormCd = 2.4; e.chargeCd = 3;
+  }
   G.enemies.push(e);
-  burst(x, y, 16, base.color, 110, 0.6, 5, 30);
+  burst(x, y, 16, e.color, 110, 0.6, 5, 30);
   return e;
 }
 function shuffleArr(a) {
@@ -1978,7 +2054,7 @@ function enterRoom(room, theme) {
   } else if (room % 5 === 0) {
     /* boss + adds pre-placed in the arena, last adds as a wave */
     var boss = spawnEnemy('boss', 1430, 1080);
-    boss.spawnRoom = 'arena'; G.bossRef = boss; noteSpawn('arena');
+    boss.spawnRoom = 'arena'; G.bossRef = boss; noteSpawn('arena'); setTimeout(function(){ SFX.bossRoar(); }, 350);
     var adds = comp.slice(1);
     var preAdds = adds.slice(0, Math.max(2, adds.length - 2));
     distributedSpots(preAdds.length, true).forEach(function (sp, i) {
@@ -2003,7 +2079,7 @@ function enterRoom(room, theme) {
   computeFlow();
   G.parTime = 34 + comp.length * 8 + (room % 5 === 0 ? 35 : 0);
   var tname = theme === 'neutral' ? 'The Dungeon' : ELEMENTS[theme].name + ' Path';
-  banner(room % 5 === 0 ? 'ROOM ' + room + ' \u2014 BRUTE KING' : 'Room ' + room,
+  banner(room % 5 === 0 ? 'ROOM ' + room + ' \u2014 ' + (room % 10 === 0 ? 'STORM WARDEN' : 'BRUTE KING') : 'Room ' + room,
     G.tut.active && room <= 5 ? 'Tutorial ' + room + '/5 \u00B7 one new move'
       : tname + ' \u00B7 a fighter or crate hides the chest key' + (G.lockRoom ? ' \u00B7 the arena locks when you enter' : ' \u00B7 clear fast for bonus loot!'));
   hint('');
@@ -2017,7 +2093,9 @@ function enterRoom(room, theme) {
 }
 function enterHub() {
   G.state = 'hub'; G.room = 0; G.coins = 0; /* run coins wipe at run end */
-  G.relicHp = 0; G.relicTempest = 1; G.chestChoice = false;
+  G.relicHp = 0; G.relicTempest = 1; G.relicDash = 1; G.relicEmber = 0; G.curseHp = 0; G.curseDmg = 1;
+  G.trails = []; G.strikes = []; G.shop = null; G.nextPicks = null; closeShop();
+  G.chestChoice = false;
   document.getElementById('chestOverlay').style.display = 'none';
   G.tut.active = false; hideTutHint();
   document.body.classList.remove('menu');
@@ -2043,7 +2121,9 @@ function resetRun(replayTutorial) {
   if (G.paused) togglePause(false);
   G.blessings = { mountain: 0, river: 0, fire: 0, tech: 0 };
   G.runKills = 0; G.runTime = 0; G.bestCombo = 0; G.runWood = 0; G.runStone = 0; G.coins = 0;
-  G.relicHp = 0; G.relicTempest = 1; G.chestChoice = false;
+  G.relicHp = 0; G.relicTempest = 1; G.relicDash = 1; G.relicEmber = 0; G.curseHp = 0; G.curseDmg = 1;
+  G.trails = []; G.strikes = []; G.shop = null; G.nextPicks = null; closeShop();
+  G.chestChoice = false;
   G.meter = 0; G.meterCharged = false; G.lastDeath = null; G.dmgAgg = {};
   G.tut.active = !!replayTutorial || !tutorialDone;
   G.tut.dismissedRoom = 0;
@@ -2079,7 +2159,53 @@ function aimAngle() {
   }
   return ang;
 }
-function canAct() { return (G.state === 'fight' || G.state === 'cleared') && !P.dead && !G.paused && !G.mapPaused && !G.chestChoice && P.dashT <= 0 && P.qT <= 0; }
+/* Blessings = verb mutations (ALPHA v0.2), not just stat bumps:
+   Mountain parry/finisher shockwave, River dash slow-trail,
+   Fire finisher explosion, Tech Q chain lightning. */
+function mountainShockwave(x, y) {
+  if (G.blessings.mountain <= 0) return;
+  var r = 120 + G.blessings.mountain * 22;
+  G.slashes.push({ x: x, y: y, ang: 0, range: r, arc: Math.PI * 2, t: 0, life: 0.3, dir: 1, color: '#c9a86a', width: 14, ring: true });
+  dust(x, y, 14, r * 0.7); SFX.slam();
+  G.enemies.slice().forEach(function (e) {
+    if (!e.dead && e.state !== 'spawn' && dist({x:x,y:y}, e) < r + e.r) {
+      e.stun = Math.max(e.stun, 0.55);
+      damageEnemy(e, (10 + G.blessings.mountain * 5) * stats().dmgMul, Math.atan2(e.y - y, e.x - x), 420, true);
+    }
+  });
+}
+function fireExplosion(x, y) {
+  var lvl = G.blessings.fire + (G.relicEmber || 0);
+  if (lvl <= 0) return;
+  var r = 105 + lvl * 18;
+  burst(x, y, 34, '#ff7a45', 260, 0.6, 7, 44); burst(x, y, 16, '#ffe3a3', 180, 0.45, 5, 58);
+  dust(x, y, 10, 50); kickShake(5, P.face); SFX.flameShot(); SFX.slam();
+  floater(x, y, 'EMBER BURST!', '#ffb35c', true);
+  G.enemies.slice().forEach(function (e) {
+    if (!e.dead && e.state !== 'spawn' && dist({x:x,y:y}, e) < r + e.r) {
+      e.burn = Math.max(e.burn, 3);
+      damageEnemy(e, (14 + lvl * 6) * stats().dmgMul, Math.atan2(e.y - y, e.x - x), 380, true);
+    }
+  });
+}
+function techChain(from, dmgMul) {
+  if (G.blessings.tech <= 0) return;
+  var best = null, bd = 300 + G.blessings.tech * 40;
+  G.enemies.forEach(function (o) { if (o !== from && !o.dead && o.state !== 'spawn') { var d = dist(from, o); if (d < bd) { bd = d; best = o; } } });
+  if (!best) return;
+  G.slashes.push({ x: from.x, y: from.y, x2: best.x, y2: best.y, t: 0, life: 0.18, color: '#c07dff', bolt: true });
+  tone(1600, 2600, 0.12, 'square', 0.06);
+  damageEnemy(best, (16 + G.blessings.tech * 6) * (dmgMul || stats().dmgMul), Math.atan2(best.y - from.y, best.x - from.x), 160, true);
+  if (G.blessings.tech >= 2) { /* second hop */
+    var from2 = best; best = null; bd = 260;
+    G.enemies.forEach(function (o) { if (o !== from && o !== from2 && !o.dead && o.state !== 'spawn') { var d = dist(from2, o); if (d < bd) { bd = d; best = o; } } });
+    if (best) {
+      G.slashes.push({ x: from2.x, y: from2.y, x2: best.x, y2: best.y, t: 0, life: 0.18, color: '#c07dff', bolt: true });
+      damageEnemy(best, 12 * stats().dmgMul, Math.atan2(best.y - from2.y, best.x - from2.x), 120, true);
+    }
+  }
+}
+function canAct() { return (G.state === 'fight' || G.state === 'cleared') && !P.dead && !G.paused && !G.mapPaused && !G.chestChoice && !G.shopOpen && P.dashT <= 0 && P.qT <= 0; }
 function tryAttack() {
   if (!canAct() || P.atkCd > 0 || P.parryT > 0 || P.ultT > 0) return;
   tutEvent('attack');
@@ -2119,7 +2245,8 @@ function tryAttack() {
     gainMeter(fin ? 12 + 3 * (landedCount - 1) : 7 + 2 * (landedCount - 1));
     G.hitstop = Math.max(G.hitstop, [0.025, 0.025, 0.04, 0.09][hit]);
     kickShake([1.6, 1.6, 2.6, 8][hit], P.aim);
-    if (fin) floater(P.x, P.y, 'FINISHER!', '#ffb35c', true);
+    if (fin) { floater(P.x, P.y, 'FINISHER!', '#ffb35c', true);
+      if (gather) { fireExplosion(gather.x, gather.y); mountainShockwave(gather.x, gather.y); } }
     SFX.hit();
   }
 }
@@ -2324,6 +2451,134 @@ function killEnemy(e, ang) {
   }
   checkRoomClear();
 }
+function rollBlessingPicks() {
+  var keys2 = shuffleArr(Object.keys(ELEMENTS).slice());
+  return keys2.slice(0, 3);
+}
+/* ============ rest stop + in-run shop (ALPHA v0.2) ============
+   After every boss floor (5, 10, 15...). Run coins only, wiped at
+   death/hub. Heal / 1-of-3 relic / blessing reroll / cursed bargain.
+   Hub hut + bench stay permanent with wood/stone. */
+var SHOP_RELICS = [
+  { id:'vitality', icon:'\u2665', name:'Vitality Relic', desc:'+25 max HP, heal 25', price:20,
+    apply: function () { G.relicHp += 25; heal(25, 'relic'); } },
+  { id:'tempest', icon:'\u25C6', name:'Tempest Relic', desc:'+30% Tempest gain, fill now', price:20,
+    apply: function () { G.relicTempest *= 1.3; G.meter = 100; G.meterCharged = true; P.rCdT = 0; } },
+  { id:'stormstep', icon:'\u00BB', name:'Storm Step', desc:'Dash recharges 25% faster', price:18,
+    apply: function () { G.relicDash *= 0.75; } },
+  { id:'ember', icon:'*', name:'Ember Edge', desc:'Finisher explodes + burns', price:18,
+    apply: function () { G.relicEmber += 1; } },
+  { id:'bounty', icon:'\u25C9', name:'Bounty', desc:'Heal 50% max HP + 15 coins', price:16,
+    apply: function () { heal(Math.round(stats().maxHp * 0.5), 'bounty'); G.coins += 15; } }
+];
+function openShop() {
+  if (G.state !== 'cleared' || P.dead) return false;
+  if (!G.shop || G.shop.room !== G.room) {
+    G.shop = { room: G.room, healBuys: 0, relicSold: false, rerolls: 0, cursed: false,
+               relics: shuffleArr(SHOP_RELICS.slice()).slice(0, 3).map(function (r) { return r.id; }) };
+  }
+  G.shopOpen = true; mouse.down = false;
+  document.getElementById('shopOverlay').style.display = 'flex';
+  banner('REST STOP', 'Spend coins \u00B7 they vanish when you die');
+  burst(P.x, P.y, 26, '#ffd98a', 170, 0.8, 6, 50);
+  renderShop();
+  return true;
+}
+function closeShop() {
+  G.shopOpen = false;
+  document.getElementById('shopOverlay').style.display = 'none';
+  if (G.state === 'cleared') hint('Pick 1 of 3 blessings — portal, card, or 1 / 2 / 3');
+}
+function shopPrices() {
+  var sh = G.shop || { healBuys: 0, rerolls: 0 };
+  return { heal: 12 + sh.healBuys * 6, reroll: 8 + sh.rerolls * 4 };
+}
+function renderShop() {
+  var sh = G.shop; if (!sh) return;
+  var prices = shopPrices();
+  document.getElementById('shopCoins').textContent =
+    '\u25C9 ' + G.coins + ' coins \u00B7 HP ' + Math.ceil(P.hp) + ' / ' + stats().maxHp;
+  var main = document.getElementById('shopMain'); main.innerHTML = '';
+  function addBtn(parent, icon, name, desc, priceText, disabled, cursed, fn) {
+    var btn = document.createElement('button');
+    btn.className = 'shopBtn' + (cursed ? ' cursed' : '');
+    btn.innerHTML = '<span class="shopIcon">' + icon + '</span>' + name +
+      '<small>' + desc + '</small><span class="price">' + priceText + '</span>';
+    btn.disabled = !!disabled;
+    btn.addEventListener('click', fn);
+    parent.appendChild(btn);
+    return btn;
+  }
+  addBtn(main, '\u2665', 'Heal', 'Restore 40% max HP', '\u25C9 ' + prices.heal,
+    G.coins < prices.heal || P.hp >= stats().maxHp, false, function () { buyShop('heal'); });
+  addBtn(main, '\u21BB', 'Reroll Blessings', 'New 1-of-3 blessing cards', '\u25C9 ' + prices.reroll,
+    G.coins < prices.reroll, false, function () { buyShop('reroll'); });
+  addBtn(main, '\u2620', 'CURSED BARGAIN', '+30 coins, +20% DMG, Tempest full \u2014 but \u221215 max HP this run',
+    sh.cursed ? 'TAKEN' : 'FREE \u00B7 CURSED', sh.cursed, true, function () { buyShop('cursed'); });
+  var box = document.getElementById('shopRelics'); box.innerHTML = '';
+  sh.relics.forEach(function (id) {
+    var rw = SHOP_RELICS.filter(function (r) { return r.id === id; })[0];
+    addBtn(box, rw.icon, rw.name, rw.desc, sh.relicSold ? 'SOLD' : '\u25C9 ' + rw.price,
+      sh.relicSold || G.coins < rw.price, false, function () { buyShopRelic(id); });
+  });
+  updateHUD();
+}
+function buyShop(kind) {
+  if (!G.shopOpen || !G.shop) return false;
+  var prices = shopPrices();
+  if (kind === 'heal') {
+    if (G.coins < prices.heal || P.hp >= stats().maxHp) { SFX.denied(); return false; }
+    G.coins -= prices.heal; G.shop.healBuys++;
+    heal(Math.round(stats().maxHp * 0.4), 'rest stop'); SFX.shopBuy();
+  } else if (kind === 'reroll') {
+    if (G.coins < prices.reroll) { SFX.denied(); return false; }
+    G.coins -= prices.reroll; G.shop.rerolls++;
+    G.nextPicks = rollBlessingPicks();
+    /* rebuild the 3 portal cards with the new picks */
+    G.portals = [
+      { x: 1120, y: 310, element: G.nextPicks[0] },
+      { x: 1350, y: 310, element: G.nextPicks[1] },
+      { x: 1580, y: 310, element: G.nextPicks[2] }
+    ];
+    var bar = document.getElementById('choiceBar'); bar.innerHTML = '';
+    G.portals.forEach(function (pt, i) {
+      var el2 = ELEMENTS[pt.element], btn = document.createElement('button');
+      btn.className = 'choice'; btn.style.borderColor = el2.color;
+      btn.innerHTML = (i + 1) + ' \u00B7 ' + el2.icon + ' ' + el2.name + ' Lv ' + (G.blessings[pt.element] + 1) +
+        '<small>' + el2.desc + ' \u00B7 walk into the portal</small>';
+      btn.addEventListener('click', function () { choosePortal(pt); });
+      bar.appendChild(btn);
+    });
+    var shopBtn = document.createElement('button');
+    shopBtn.className = 'choice'; shopBtn.style.borderColor = '#ffd98a';
+    shopBtn.innerHTML = '\u2665 REST STOP<small>shop \u00B7 spend run coins</small>';
+    shopBtn.addEventListener('click', function () { openShop(); });
+    bar.appendChild(shopBtn);
+    floater(P.x, P.y, 'BLESSINGS REROLLED', '#ffd98a', true); SFX.shopBuy();
+  } else if (kind === 'cursed') {
+    if (G.shop.cursed) return false;
+    G.shop.cursed = true;
+    G.coins += 30; G.curseDmg *= 1.2; G.curseHp += 15;
+    G.meter = 100; G.meterCharged = true; P.rCdT = 0;
+    P.hp = Math.min(P.hp, stats().maxHp);
+    floater(P.x, P.y, '\u2620 CURSED! +30 \u25C9', '#ff8aa0', true);
+    burst(P.x, P.y, 36, '#ff5470', 220, 0.8, 6, 52); SFX.cursed();
+  } else return false;
+  renderShop();
+  return true;
+}
+function buyShopRelic(id) {
+  if (!G.shopOpen || !G.shop || G.shop.relicSold) return false;
+  var rw = SHOP_RELICS.filter(function (r) { return r.id === id; })[0];
+  if (!rw || G.coins < rw.price) { SFX.denied(); return false; }
+  G.coins -= rw.price; G.shop.relicSold = true;
+  rw.apply();
+  floater(P.x, P.y, rw.icon + ' ' + rw.name, '#ffd98a', true);
+  burst(P.x, P.y, 34, '#ffd98a', 200, 0.8, 6, 52); SFX.shopBuy();
+  renderShop();
+  return true;
+}
+document.getElementById('shopCloseBtn').addEventListener('click', function () { audio(); closeShop(); });
 function checkRoomClear() {
   if (G.state !== 'fight') return;
   if (G.queue.length || G.enemies.some(function (e) { return !e.dead; })) return;
@@ -2338,15 +2593,13 @@ function checkRoomClear() {
   heal(4 + G.hut * 3, 'room clear');
   SFX.clear();
   banner('ROOM CLEAR — ' + grade + ' RANK', t.toFixed(1) + 's (par ' + G.parTime + 's) · +' + wood + ' wood · +' + stone + ' stone');
-  /* two blessing portals */
-  var keys2 = Object.keys(ELEMENTS), picks = [];
-  while (picks.length < 2) {
-    var k = keys2[Math.floor(Math.random() * keys2.length)];
-    if (picks.indexOf(k) < 0) picks.push(k);
-  }
+  /* three blessing portals: pick 1 of 3 verb mutations */
+  var picks = G.nextPicks && G.nextPicks.length === 3 ? G.nextPicks : rollBlessingPicks();
+  G.nextPicks = null;
   G.portals = [
-    { x: 1210, y: 310, element: picks[0] },
-    { x: 1490, y: 310, element: picks[1] }
+    { x: 1120, y: 310, element: picks[0] },
+    { x: 1350, y: 310, element: picks[1] },
+    { x: 1580, y: 310, element: picks[2] }
   ];
   var bar = document.getElementById('choiceBar');
   bar.innerHTML = '';
@@ -2358,25 +2611,20 @@ function checkRoomClear() {
     btn.addEventListener('click', function () { choosePortal(pt); });
     bar.appendChild(btn);
   });
+  if (G.room % 5 === 0) {
+    var shopBtn = document.createElement('button');
+    shopBtn.className = 'choice'; shopBtn.style.borderColor = '#ffd98a';
+    shopBtn.innerHTML = '\u2665 REST STOP<small>shop \u00B7 spend run coins</small>';
+    shopBtn.addEventListener('click', function () { openShop(); });
+    bar.appendChild(shopBtn);
+  }
   bar.style.display = 'flex';
-  hint('Choose your path — walk into a portal, tap a card, or press 1 / 2');
+  hint('Pick 1 of 3 blessings — portal, card, or 1 / 2 / 3');
   updateHUD();
   if (G.room % 5 === 0) {
     setTimeout(function () {
-      if (G.state !== 'cleared') return;
-      document.getElementById('endKiller').style.display = 'none';
-      document.getElementById('endStats').style.display = 'none';
-      document.getElementById('endTip').style.display = 'none';
-      document.getElementById('lbEntry').style.display = 'none';
-      document.getElementById('endBoard').innerHTML = '';
-      document.getElementById('copyScoreBtn').style.display = 'none';
-      document.getElementById('copyScoreText').style.display = 'none';
-      document.getElementById('endRetryBtn').style.display = 'none';
-      document.getElementById('endTitle').textContent = 'BRUTE KING DOWN!';
-      document.getElementById('endText').innerHTML = 'Room ' + G.room + ' cleared. Bonus loot banked: <b>' + G.wood + ' wood · ' + G.stone + ' stone</b>.<br>Head home to upgrade your hub, or keep pushing deeper — enemies keep scaling.';
-      document.getElementById('endContinueBtn').style.display = '';
-      document.getElementById('endPanel').style.display = 'block';
-    }, 1400);
+      if (G.state === 'cleared' && !P.dead) openShop();
+    }, 1300);
   }
 }
 function choosePortal(pt) {
@@ -2404,6 +2652,8 @@ var CAUSES = {
   bruteSlam:  { icon:'\u25CF', name:'Brute slam', tip:'Ground cracks mean move \u2014 or dash through for a perfect dodge.' },
   bossSlam:   { icon:'\u265B', name:'Brute King slam', tip:'Cracks = slam. Dash through it, then punish his recovery.' },
   bossRing:   { icon:'\u25C6', name:'King\u2019s ring of shots', tip:'Parry the \u25C6 ring shots back at him \u2014 free healing.' },
+  bossCharge: { icon:'\u00BB', name:'Storm Warden charge', tip:'Dust + pawing ground = charge. Dash sideways, then punish.' },
+  stormStrike:{ icon:'\u26A1', name:'Warden lightning', tip:'Purple shadow + cracks = lightning. Keep moving, dash out.' },
   lava:       { icon:'\u25B2', name:'Lava', tip:'Dash crosses lava safely. Standing in it does not.' },
   burn:       { icon:'\u25B2', name:'Burning', tip:'Parry \u25B2 flame arrows before they set you alight.' },
   coil:       { icon:'\u26A1', name:'Tesla coil zap', tip:'The coil ring flashes before it zaps \u2014 step out of the circle.' },
@@ -2567,7 +2817,7 @@ document.getElementById('copyScoreBtn').addEventListener('click', copyScore);
    Version tag lives in the title/pause/feedback HTML and here —
    keep them in sync when bumping. */
 /* feedback:start */
-var GAME_VERSION = 'ALPHA v0.1';
+var GAME_VERSION = 'ALPHA v0.2';
 function deviceLine(ua) {
   ua = ua || '';
   var device = /iPad|Tablet/i.test(ua) ? 'Tablet' :
@@ -2756,6 +3006,7 @@ function updatePlayer(dt) {
     P.dashT -= dt;
     P.vx = P.dashDx * 920; P.vy = P.dashDy * 920;
     G.particles.push({ x: P.x, y: P.y, z: 30, vx: 0, vy: 0, vz: 0, life: 0.3, t: 0, color: 'rgba(125,184,255,0.5)', size: 15, ghost: true });
+    if (G.blessings.river > 0) G.trails.push({ x: P.x, y: P.y, t: 0, life: 1.6 + G.blessings.river * 0.35, r: 52 + G.blessings.river * 8 });
   } else if (P.qT > 0) {
     P.qT -= dt;
     G.obstacles.slice().forEach(function (o) {
@@ -2765,7 +3016,7 @@ function updatePlayer(dt) {
       if (e.dead || e.state === 'spawn' || P.qHit[i]) return;
       if (dist(P, e) < 74 + e.r) {
         P.qHit[i] = true;
-        damageEnemy(e, 19 * s.dmgMul, P.face, 300);
+        damageEnemy(e, 19 * s.dmgMul, P.face, 300); techChain(e, s.dmgMul);
         G.hitstop = Math.max(G.hitstop, 0.045); kickShake(3, P.face); gainMeter(5);
       }
     });
@@ -2883,7 +3134,7 @@ function deflect(pr, noHeal) {
     gainMeter(18);
   }
   G.hitstop = Math.max(G.hitstop, 0.08); G.slowmo = Math.max(G.slowmo, 0.3); kickShake(3.5, ang);
-  SFX.parry();
+  SFX.reflect(); mountainShockwave(P.x, P.y);
   if (P.parryT > 0 && P.parrySource === 'rclick') { P.parryDid = true; P.parryT = 0; P.parryCdT = 0.35; }
   else if (P.parryT > 0) { P.parryDid = true; } /* E window stays up for its full beat */
 }
@@ -3133,15 +3384,29 @@ function updateEnemies(dt) {
       if (e.ringCd > 0) e.ringCd -= dt;
       if (!e.enraged && frac < 0.5) {
         e.enraged = true; e.speed *= 1.38; e.ringCd = 1.1;
-        e.color = '#ff2e63';
-        banner('THE KING ENRAGES!', 'Faster slams + a ring of red shots — parry them back!');
+        e.color = e.variant === 'storm' ? '#b388ff' : '#ff2e63';
+        banner(e.variant === 'storm' ? 'THE WARDEN CALLS THE STORM!' : 'THE KING ENRAGES!',
+          e.variant === 'storm' ? 'Lightning shadows = move! Charge = dash sideways!' : 'Faster slams + a ring of red shots — parry them back!');
         burst(e.x, e.y, 46, '#ff5470', 260, 0.8, 7, 60);
-        kickShake(10, Math.atan2(P.y - e.y, P.x - e.x)); SFX.roar();
+        kickShake(10, Math.atan2(P.y - e.y, P.x - e.x)); SFX.bossRoar();
       }
-      if (e.enraged && Math.random() < dt * 14) burst(e.x, e.y, 1, '#ff7a45', 60, 0.55, 6, 66);
+      if (e.enraged && Math.random() < dt * 14) burst(e.x, e.y, 1, e.variant === 'storm' ? '#c07dff' : '#ff7a45', 60, 0.55, 6, 66);
+      if (e.variant === 'storm') {
+        if (e.chargeCd > 0) e.chargeCd -= dt;
+        if (e.enraged) {
+          e.stormCd -= dt;
+          if (e.stormCd <= 0 && d < 900) {
+            e.stormCd = 2.6;
+            for (var si = 0; si < 3; si++)
+              G.strikes.push({ x: clamp(P.x + rand(-190, 190), 960, 1900), y: clamp(P.y + rand(-150, 150), 880, 1580),
+                               t: 0, warn: 0.95, dmg: e.dmg * 0.8, seed: rand(0, 6.28), hit: false });
+            tone(900, 1800, 0.25, 'sine', 0.07);
+          }
+        }
+      }
       if (((frac < 0.66 && G.bossSummoned < 1) || (frac < 0.33 && G.bossSummoned < 2)) && aliveCount() < 5) {
         G.bossSummoned++;
-        banner('The King calls for help!', 'Parry their shots back at him');
+        banner(e.variant === 'storm' ? 'The Warden calls for help!' : 'The King calls for help!', 'Parry their shots back at him');
         var sx1 = clamp(e.x + rand(-320, 320), 990, 1870), sy1 = clamp(e.y + rand(-180, 60), 910, 1550);
         if (dist({ x: sx1, y: sy1 }, P) < 220) sx1 = clamp(P.x + (sx1 < P.x ? -320 : 320), 990, 1870);
         if (inLava(sx1, sy1, 26)) sy1 = clamp(sy1 + 190, 910, 1550);
@@ -3170,7 +3435,7 @@ function updateEnemies(dt) {
       if (e.type === 'dasher' && Math.random() < 0.6) dust(e.x - Math.cos(e.face) * 20, e.y - Math.sin(e.face) * 20, 1, 10);
       if (e.windup <= 0) enemyStrike(e, angToP, d);
     } else if (e.state === 'dashing') {
-      var dsp = e.repositioning ? 860 : 780;
+      var dsp = e.repositioning ? 860 : e.type === 'boss' ? 880 : 780;
       e._px = e.x; e._py = e.y;
       e.x += e.dashDx * dsp * dt; e.y += e.dashDy * dsp * dt;
       if (!isWalkable(e.x, e.y, e.r * 0.55)) { e.x = e._px; e.y = e._py; e.t = Math.min(e.t, 0.02); }
@@ -3178,7 +3443,7 @@ function updateEnemies(dt) {
       if (!e.repositioning && !e.didHit && dist(e, P) < e.r + P.r + 12) {
         e.didHit = true;
         if (parryActive(Math.atan2(e.y - P.y, e.x - P.x))) meleeParried(e);
-        else hurtPlayer(e.dmg, Math.atan2(e.dashDy, e.dashDx), 300, 'dasher');
+        else hurtPlayer(e.dmg, Math.atan2(e.dashDy, e.dashDx), 340, e.type === 'boss' ? 'bossCharge' : 'dasher');
       }
       e.t -= dt;
       if (e.t <= 0) {
@@ -3263,7 +3528,10 @@ function updateEnemies(dt) {
       } else if (e.type === 'brute' || e.type === 'boss') {
         if (d > 88) { var pd3 = pursuitDir(e, d); mx = pd3.x; my = pd3.y; }
         steer(e, mx, my, dt, catchUp);
-        if (e.type === 'boss' && e.enraged && e.ringCd <= 0 && d > 175 && d < 660) {
+        if (e.type === 'boss' && e.variant === 'storm' && e.chargeCd <= 0 && d > 230 && d < 540 && hasLOS(e)) {
+          e.state = 'windup'; e.attack = 'charge'; e.windup = e.windupMax = 0.65; e.chargeCd = e.enraged ? 3.2 : 4.4;
+          dust(e.x, e.y, 16, 70);
+        } else if (e.type === 'boss' && e.enraged && e.ringCd <= 0 && d > 175 && d < 660) {
           e.state = 'windup'; e.attack = 'ring'; e.windup = e.windupMax = 0.72;
         } else if (e.atkCd <= 0 && d < 132) {
           e.state = 'windup'; e.attack = null;
@@ -3320,6 +3588,7 @@ function updateEnemies(dt) {
         if (dd < min && dd > 0.01) { e.x += (e.x - o.x) / dd * (min - dd) * 0.16; e.y += (e.y - o.y) / dd * (min - dd) * 0.16; }
       }
     });
+    if (e.slowT > 0 && e.state === 'chase') { e.vx *= Math.pow(0.02, dt); e.vy *= Math.pow(0.02, dt); }
     collideBounds(e);
   });
   /* corpses leave the world entirely: no drawing, collision, targeting */
@@ -3337,19 +3606,25 @@ function meleeParried(e) {
   P.parryDid = true; P.parryT = 0; if (!fromE) P.parryCdT = 0.3;
   G.hitstop = Math.max(G.hitstop, 0.09); G.slowmo = Math.max(G.slowmo, 0.3);
   kickShake(3.5, Math.atan2(e.y - P.y, e.x - P.x));
-  SFX.parry();
+  SFX.parry(); mountainShockwave(P.x, P.y);
   if (!fromE) heavyCleave();
 }
 function enemyStrike(e, angToP, d) {
-  if (e.attack === 'ring') { /* enraged boss: ring of parryable red shots */
+  if (e.attack === 'charge') { /* Storm Warden charge: dust telegraph, dash sideways */
+    e.attack = null; e.state = 'dashing'; e.t = 0.48; e.didHit = false; e.repositioning = false;
+    e.dashDx = Math.cos(angToP); e.dashDy = Math.sin(angToP); e.face = angToP;
+    e.atkCd = Math.max(e.atkCd, 1.1);
+    dust(e.x, e.y, 22, 60); SFX.bossRoar();
+  } else if (e.attack === 'ring') { /* enraged boss: ring of parryable red shots */
     e.attack = null;
     e.state = 'recover'; e.t = 0.8; e.ringCd = 6; e.atkCd = Math.max(e.atkCd, 0.9);
-    for (var i = 0; i < 10; i++) {
-      var ra = (i / 10) * Math.PI * 2 + rand(-0.08, 0.08);
+    var ringN = e.variant === 'storm' ? 14 : 10;
+    for (var i = 0; i < ringN; i++) {
+      var ra = (i / ringN) * Math.PI * 2 + rand(-0.08, 0.08);
       G.projectiles.push({ x: e.x, y: e.y, vx: Math.cos(ra) * 252, vy: Math.sin(ra) * 252, r: 10, dmg: e.dmg * 0.55, friendly: false, life: 3.4, owner: e, kind: 'orb', magic: true, ring: true });
     }
     burst(e.x, e.y, 26, '#ff5470', 210, 0.55, 6, 56);
-    floater(e.x, e.y, 'RING OF FIRE!', '#ffb35c', true);
+    floater(e.x, e.y, e.variant === 'storm' ? 'STORM RING!' : 'RING OF FIRE!', '#ffb35c', true);
     SFX.roar();
   } else if (e.type === 'caster' || e.type === 'ranger') {
     var isRanger = e.type === 'ranger';
@@ -3405,7 +3680,58 @@ function enemyStrike(e, angToP, d) {
     }
   }
 }
+function updateTrailsStrikes(dt) {
+  G.trails.forEach(function (tr) {
+    tr.t += dt;
+    if (Math.random() < dt * 18) burst(tr.x, tr.y, 1, '#4db8ff', 26, 0.5, 5, 14);
+    G.enemies.forEach(function (e) {
+      if (!e.dead && dist(e, tr) < tr.r + e.r * 0.5) e.slowT = Math.max(e.slowT, 0.45);
+    });
+  });
+  G.trails = G.trails.filter(function (tr) { return tr.t < tr.life; });
+  G.strikes.slice().forEach(function (st) {
+    st.t += dt;
+    if (!st.hit && st.t >= st.warn) {
+      st.hit = true;
+      burst(st.x, st.y, 26, '#c07dff', 240, 0.55, 6, 70); dust(st.x, st.y, 14, 52);
+      kickShake(5, Math.atan2(P.y - st.y, P.x - st.x)); SFX.storm();
+      if (dist(P, st) < 78) {
+        if (P.dashT > 0 || P.qT > 0) perfectDodge();
+        else hurtPlayer(st.dmg, Math.atan2(P.y - st.y, P.x - st.x), 340, 'stormStrike');
+      }
+      G.enemies.slice().forEach(function (e) {
+        if (!e.dead && e.type !== 'boss' && dist(e, st) < 78)
+          damageEnemy(e, 20, Math.atan2(e.y - st.y, e.x - st.x), 260, true);
+      });
+    }
+  });
+  G.strikes = G.strikes.filter(function (st) { return st.t < st.warn + 0.35; });
+}
+function drawTrailsStrikes() {
+  G.trails.forEach(function (tr) {
+    var p = screenPos(tr.x, tr.y), a = 0.30 * (1 - tr.t / tr.life);
+    ctx.fillStyle = 'rgba(77,184,255,' + a.toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, tr.r * VS * 1.35, tr.r * VS * 0.68, 0, 0, 6.29); ctx.fill();
+  });
+  G.strikes.forEach(function (st) {
+    var p = screenPos(st.x, st.y), prog = clamp(st.t / st.warn, 0, 1);
+    /* telegraph = growing shadow + cracks + dust, no red box */
+    ctx.fillStyle = 'rgba(20,10,40,' + (0.18 + prog * 0.4).toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, 78 * VS * 1.35 * (0.4 + prog * 0.6), 78 * VS * 0.68 * (0.4 + prog * 0.6), 0, 0, 6.29); ctx.fill();
+    ctx.strokeStyle = 'rgba(192,125,255,' + (0.35 + prog * 0.6).toFixed(3) + ')'; ctx.lineWidth = 2.5;
+    for (var i = 0; i < 5; i++) {
+      var a = i * 1.256 + st.seed;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + Math.cos(a) * 62 * VS * prog, p.y + Math.sin(a) * 34 * VS * prog); ctx.stroke();
+    }
+    if (st.hit) {
+      ctx.strokeStyle = 'rgba(227,194,255,0.95)'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(p.x + 12, p.y - 230); ctx.lineTo(p.x - 8, p.y - 120); ctx.lineTo(p.x + 10, p.y - 60); ctx.lineTo(p.x, p.y); ctx.stroke();
+    }
+  });
+}
 function updateHazards(dt) {
+  updateTrailsStrikes(dt);
   /* LAVA — river and pools, player and enemies, one rule, in fight
      AND cleared states. Touch = immediate feedback (embers, orange
      vignette, sizzle, flash, hurt hop) before any damage. Grace
@@ -3598,6 +3924,10 @@ function refreshSettingsUI() {
   shake.value = settings.shake; assist.value = settings.assist;
   document.getElementById('setShakeVal').textContent = settings.shake + '%';
   document.getElementById('setAssistVal').textContent = settings.assist + '%';
+  document.getElementById('setVolume').value = settings.volume;
+  document.getElementById('setVolumeVal').textContent = settings.volume + '%';
+  document.getElementById('setQuality').textContent =
+    settings.quality === 'high' ? 'High' : settings.quality === 'balanced' ? 'Balanced' : 'Low';
   document.getElementById('setFlash').textContent =
     settings.flash === 'full' ? 'Full' : settings.flash === 'reduced' ? 'Reduced' : 'Off';
   document.getElementById('dmgToggleBtn').textContent = settings.dmg ? 'ON' : 'OFF';
@@ -3637,6 +3967,16 @@ document.getElementById('setShake').addEventListener('input', function () {
 });
 document.getElementById('setAssist').addEventListener('input', function () {
   settings.assist = +this.value; saveSettings(); refreshSettingsUI();
+});
+document.getElementById('setVolume').addEventListener('input', function () {
+  settings.volume = +this.value; muted = settings.volume === 0;
+  document.getElementById('muteBtn').innerHTML = muted ? '&#215;' : '&#9834;';
+  saveSettings(); refreshSettingsUI(); audio(); SFX.coin();
+});
+document.getElementById('setQuality').addEventListener('click', function () {
+  settings.quality = settings.quality === 'high' ? 'balanced' : settings.quality === 'balanced' ? 'low' : 'high';
+  saveSettings(); refreshSettingsUI(); SFX.mapOpen();
+  burst(P.x, P.y, 30, '#bfe9ff', 200, 0.6, 5, 44); /* see particle density change */
 });
 document.getElementById('setFlash').addEventListener('click', function () {
   settings.flash = settings.flash === 'full' ? 'reduced' : settings.flash === 'reduced' ? 'off' : 'full';
@@ -5109,6 +5449,7 @@ function drawFloaters() {
 function draw() {
   drawFloor();
   drawHazards();
+  drawTrailsStrikes();
   /* depth-sorted entities */
   var ents = [];
   G.walls.forEach(function (w) { ents.push({ y: w.x + w.y - 4, fn: function () { drawWallTile(w); } }); });
@@ -5210,7 +5551,13 @@ function frame(now) {
   requestAnimationFrame(frame);
   var rawDt = Math.min((now - last) / 1000, 0.05);
   last = now;
-  if (G.mapPaused || G.paused || G.chestChoice) { G.shake = 0; G.shakeX = 0; G.shakeY = 0; draw(); drawMap(minimapCanvas); return; }
+  if (rawDt > 0) G.fps = G.fps ? G.fps * 0.92 + (1 / Math.max(rawDt, 0.001)) * 0.08 : 1 / Math.max(rawDt, 0.001);
+  var fpsText = Math.round(Math.min(G.fps, 240)) + ' FPS';
+  var fpsBox = document.getElementById('fpsBox');
+  if (fpsBox && fpsBox.textContent !== fpsText) fpsBox.textContent = fpsText;
+  var pauseFps = document.getElementById('pauseFps');
+  if (pauseFps && G.paused && pauseFps.textContent !== fpsText) pauseFps.textContent = fpsText;
+  if (G.mapPaused || G.paused || G.chestChoice || G.shopOpen) { G.shake = 0; G.shakeX = 0; G.shakeY = 0; draw(); drawMap(minimapCanvas); return; }
   var dt = rawDt;
   if (G.hitstop > 0) { G.hitstop -= rawDt; dt *= 0.08; }
   else if (G.slowmo > 0) { G.slowmo -= rawDt; dt *= 0.38; }
@@ -5261,7 +5608,7 @@ function frame(now) {
   updateReveal(rawDt);
   /* ambient life: drifting smoke + theme motes around the camera */
   G.ambientT -= dt;
-  if (G.ambientT <= 0 && G.state !== 'menu') {
+  if (G.ambientT <= 0 && G.state !== 'menu' && settings.quality !== 'low') {
     G.ambientT = 0.14;
     var ax = G.cam.x + rand(-760, 760), ay = G.cam.y + rand(-560, 560);
     if (ax > 40 && ax < ROOM_W - 40 && ay > 40 && ay < ROOM_H - 40) {
@@ -5333,6 +5680,10 @@ window.__arena = { G: G, getP: function () { return P; }, enterRoom: enterRoom, 
   renderBoard: renderBoard, setupDeathBoard: setupDeathBoard, copyScore: copyScore,
   feedbackText: feedbackText, deviceLine: deviceLine, openFeedback: openFeedback, closeFeedback: closeFeedback,
   draw: draw, drawPlayer: drawPlayer, drawEnemy: drawEnemy,
+  openShop: openShop, closeShop: closeShop, buyShop: buyShop, buyShopRelic: buyShopRelic,
+  renderShop: renderShop, rollBlessingPicks: rollBlessingPicks, ELEMENTS: ELEMENTS,
+  mountainShockwave: mountainShockwave, fireExplosion: fireExplosion, techChain: techChain,
+  updateTrailsStrikes: updateTrailsStrikes, particleScale: particleScale,
   DUNGEON: DUNGEON, ARENA: ARENA, LOCK_DOORS: LOCK_DOORS, DOORS: DOORS, keys: keys, mouse: mouse };
 requestAnimationFrame(frame);
 </script>
