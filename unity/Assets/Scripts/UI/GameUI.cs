@@ -38,13 +38,7 @@ namespace ArenaBrawler.UI
             }
             if (Input.GetKeyDown(KeyCode.F6)) QualityController.ToggleShadows();
             if (Input.GetKeyDown(KeyCode.F7)) QualityController.CycleParticles();
-            if (Input.GetKeyDown(KeyCode.F8))
-            {
-                if (QualityController.PresetName.StartsWith("Low"))
-                    QualityController.ApplyStandard();
-                else
-                    QualityController.ApplyLow();
-            }
+            if (Input.GetKeyDown(KeyCode.F8)) QualityController.CyclePreset();
 
             if (GameState.PlayerDead)
             {
@@ -72,7 +66,7 @@ namespace ArenaBrawler.UI
                 GUI.color = Color.white;
                 GUI.Label(new Rect(0, h * 0.40f, w, 60), "ARENA BRAWLER", _big);
                 GUI.Label(new Rect(0, h * 0.40f + 64, w, 34),
-                    "Unity slice v0.1.0 - " + GameState.LoadingStep, _mid);
+                    "Unity slice v0.1.2 - " + GameState.LoadingStep, _mid);
                 return;
             }
 

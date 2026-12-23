@@ -1,4 +1,4 @@
-# Arena Brawler — Unity Slice v0.1.0
+# Arena Brawler — Unity Slice v0.1.2
 
 Fresh 60-second combat slice. Unity **6000.7.1f1 (Unity 6.7 LTS)**, C#, **URP 17.7.0**, no HDRP.
 Windows PC first. This replaces the Godot foundation going forward; `godot/` and web v0.2 stay in the repo as history.
@@ -61,3 +61,5 @@ shaders, scalable presets. Min spec: i5-2500, 16GB, GT 440 ~1.5GB, DX11, Win10 6
 
 See `GATES.md` for Flint's pass/fail checklist and honest UNTESTED items,
 `CHANGELOG.md` for the tagged version history.
+
+Quality: auto-detect default (Low 720p GT440-class / Standard 1080p / High 1440p-4K). F8 cycles presets, F6 shadows, F7 particles.

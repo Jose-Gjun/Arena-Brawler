@@ -14,6 +14,7 @@ namespace ArenaBrawler.Core
     {
         private IEnumerator Start()
         {
+            BootGuard.Log("Bootstrap Start");
             GameState.Loading = true;
             GameState.Combatants.Clear();
             GameState.ResetRun();
@@ -21,8 +22,8 @@ namespace ArenaBrawler.Core
 
             GameState.LoadingStep = "Building arena...";
             yield return null;
-            BuildArena();
-            BuildCameraAndLight();
+            BootGuard.Log("BuildArena();"); BuildArena();
+            BootGuard.Log("BuildCameraAndLight();"); BuildCameraAndLight();
 
             GameState.LoadingStep = "Spawning fighters...";
             yield return null;
@@ -32,11 +33,13 @@ namespace ArenaBrawler.Core
 
             GameState.LoadingStep = "Warming audio...";
             yield return null;
-            Audio.SynthAudio.Play("click", 0f);
+            try { Audio.SynthAudio.Play("click", 0f); } catch (System.Exception e) { BootGuard.Log("Audio failed (ignored): "+e.Message); }
 
             gameObject.AddComponent<PerfOverlay>();
             gameObject.AddComponent<GameUI>();
             GameState.Loading = false;
+            BootGuard.Log("Bootstrap done. Camera="+(Camera.main!=null));
+            BootGuard.MarkReady();
             StartCoroutine(AutoScreenshotIfRequested());
         }
 
@@ -162,11 +165,13 @@ namespace ArenaBrawler.Core
             camGo.tag = "MainCamera";
             var cam = camGo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.05f, 0.06f, 0.11f);
+            cam.backgroundColor = new Color(0.10f, 0.16f, 0.30f);
             cam.fieldOfView = 42f;
             cam.nearClipPlane = 0.3f;
             cam.farClipPlane = 80f;
             camGo.AddComponent<AudioListener>();
+            camGo.transform.position = new Vector3(0f, 17f, -11.5f);
+            camGo.transform.LookAt(new Vector3(0f, 0.6f, 0.5f));
             var follow = camGo.AddComponent<CameraFollow>();
             follow.Offset = new Vector3(0f, 17f, -11.5f);
 

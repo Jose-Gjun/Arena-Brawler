@@ -73,10 +73,52 @@ namespace ArenaBrawler.EditorTools
                 QualitySettings.SetQualityLevel(i, false);
         }
 
+
+        // v0.1.2: real material assets in Resources so URP shaders ship in
+        // player builds (Shader.Find alone gets stripped -> null crash).
+        public static void EnsureMaterials()
+        {
+            const string dir = "Assets/Resources";
+            if (!AssetDatabase.IsValidFolder(dir)) AssetDatabase.CreateFolder("Assets", "Resources");
+            var defs = new[] {
+                new[]{"ArenaLit","Universal Render Pipeline/Lit"},
+                new[]{"ArenaUnlit","Universal Render Pipeline/Unlit"},
+                new[]{"ArenaParticles","Universal Render Pipeline/Particles/Unlit"},
+            };
+            foreach (var d in defs)
+            {
+                string path = dir + "/" + d[0] + ".mat";
+                if (AssetDatabase.LoadAssetAtPath<Material>(path) != null) continue;
+                var sh = Shader.Find(d[1]);
+                if (sh == null) throw new System.Exception("Shader not found in editor: " + d[1]);
+                AssetDatabase.CreateAsset(new Material(sh), path);
+                Debug.Log("[Arena] Created material " + path + " shader=" + d[1]);
+            }
+            // Always Included Shaders belt-and-braces
+            var gs = AssetDatabase.LoadAssetAtPath<Object>("ProjectSettings/GraphicsSettings.asset");
+            if (gs != null)
+            {
+                var so = new SerializedObject(gs);
+                var list = so.FindProperty("m_AlwaysIncludedShaders");
+                if (list != null)
+                {
+                    foreach (var d in defs)
+                    {
+                        var sh = Shader.Find(d[1]); bool found=false;
+                        for(int i=0;i<list.arraySize;i++) if(list.GetArrayElementAtIndex(i).objectReferenceValue==sh) found=true;
+                        if(!found){ list.arraySize++; list.GetArrayElementAtIndex(list.arraySize-1).objectReferenceValue=sh; }
+                    }
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
+            AssetDatabase.SaveAssets();
+        }
+
         [MenuItem("Arena/Build Windows 64-bit Exe")]
         public static void BuildWindows()
         {
             EnsureUrp();
+            EnsureMaterials();
             string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Builds/Windows"));
             Directory.CreateDirectory(outDir);
             var options = new BuildPlayerOptions
@@ -86,6 +128,7 @@ namespace ArenaBrawler.EditorTools
                 target = BuildTarget.StandaloneWindows64,
                 options = BuildOptions.None,
             };
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[]{ UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 });
             PlayerSettings.SetScriptingBackend(
                 NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
             BuildReport report = BuildPipeline.BuildPlayer(options);
@@ -106,6 +149,7 @@ namespace ArenaBrawler.EditorTools
         public static void BuildLinuxBatch()
         {
             EnsureUrp();
+            EnsureMaterials();
             string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Builds/Linux"));
             Directory.CreateDirectory(outDir);
             var options = new BuildPlayerOptions

@@ -26,3 +26,13 @@ Not included on purpose: floors, shop, blessings, hub, leaderboard, controller, 
 - Fixed URP default renderer missing: AutoSetup creates/assigns ArenaRendererData
 - QA screenshot hook: -arenaScreenshot <path.ppm> / F12 (PPM, camera render only)
 - Screenshot proof on Clint VM failed (Null GfxDevice); GT 440 FPS still UNTESTED
+
+## v0.1.1 black-screen fix — 2026-12-23
+- Jose PC (GT440, DX11 only): logo then black. Suspected DX12-first graphics API (D3D12 folder in v0.1.0 build) + no camera/UI until bootstrap end + near-black clear color.
+- Force Direct3D11 only, windowed 1280x720 default, bright blue boot camera + on-screen boot log from first frame, boot-log.txt next to exe, audio failure ignored, camera starts at arena offset.
+
+## v0.1.2 shader-strip crash fix — 2026-12-23
+- Jose GT440 boot log: DX11/Low correct, crash at BuildArena ArgumentNullException shader.
+- Root cause: URP shaders only referenced via Shader.Find, stripped from player build; editor playmode proxy could not catch it.
+- Real Resources material assets (ArenaLit/ArenaUnlit/ArenaParticles), shaders added to Always Included, ShaderLib null-guards with boot-log fallback.
+- Windows build succeeded 0 errors; materials verified in resources.assets; playmode proxy READY zero game exceptions. Exe not run on Windows (Linux VM).

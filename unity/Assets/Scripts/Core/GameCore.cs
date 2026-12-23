@@ -5,6 +5,26 @@ namespace ArenaBrawler.Core
 {
     public enum Faction { Player, Enemy }
 
+    // Materials ship as Resources assets so URP shaders are never stripped
+    // from player builds (v0.1.1 crash: Shader.Find returned null in exe).
+    public static class ShaderLib
+    {
+        public static Material Clone(string resource, params string[] shaderNames)
+        {
+            var asset = Resources.Load<Material>(resource);
+            if (asset != null) return new Material(asset);
+            foreach (var n in shaderNames)
+            {
+                var sh = Shader.Find(n);
+                if (sh != null) { BootGuard.Log("ShaderLib: Resources/" + resource + " missing, using Shader.Find " + n); return new Material(sh); }
+            }
+            BootGuard.Log("ShaderLib ERROR: no shader for " + resource + " (" + string.Join(",", shaderNames) + "), using magenta fallback");
+            var fb = Shader.Find("Hidden/InternalErrorShader");
+            return fb != null ? new Material(fb) : new Material(Shader.Find("Sprites/Default"));
+        }
+    }
+
+
     public interface IDamageable
     {
         Faction Faction { get; }
@@ -130,9 +150,7 @@ namespace ArenaBrawler.Core
 
         private void Build()
         {
-            var mat = new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit")
-                ?? Shader.Find("Particles/Standard Unlit")
-                ?? Shader.Find("Sprites/Default"));
+            var mat = ShaderLib.Clone("ArenaParticles", "Universal Render Pipeline/Particles/Unlit", "Particles/Standard Unlit", "Sprites/Default");
             for (int i = 0; i < 16; i++)
             {
                 var go = new GameObject("Burst" + i);
@@ -186,8 +204,7 @@ namespace ArenaBrawler.Core
         {
             if (_mat == null)
             {
-                _mat = new Material(Shader.Find("Universal Render Pipeline/Unlit")
-                    ?? Shader.Find("Unlit/Color"));
+                _mat = ShaderLib.Clone("ArenaUnlit", "Universal Render Pipeline/Unlit", "Unlit/Color");
                 _mat.color = new Color(1f, 0.25f, 0.15f, 0.55f);
                 _mat.SetFloat("_Surface", 1f); // transparent if URP
                 _mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
@@ -245,12 +262,9 @@ namespace ArenaBrawler.Core
 
     public static class PrimitiveFactory
     {
-        private static Shader _lit;
         public static Material Mat(Color color)
         {
-            if (_lit == null)
-                _lit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-            var m = new Material(_lit);
+            var m = ShaderLib.Clone("ArenaLit", "Universal Render Pipeline/Lit", "Standard");
             m.color = color;
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
             m.SetFloat("_Smoothness", 0.25f);

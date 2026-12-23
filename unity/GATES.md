@@ -1,4 +1,4 @@
-# Flint Gates — Unity Slice v0.1.0
+# Flint Gates — Unity Slice v0.1.2
 
 Scope: ONLY controller, combat/combo, dash, parry, one enemy, one boss pattern,
 UI, audio cues, perf overlay. Architecture list is whole-game; slice proves none of it.
@@ -87,3 +87,5 @@ Each gate: evidence or honest UNTESTED. Flint scores pass/fail + single next fix
   (Unity cp of Mono libs to relative path failed, errors=2-3).
   So visual/feel/FPS gates remain UNTESTED until Jose runs exe on GT 440 PC
   (F8 Low 720p, F12 screenshot PPM, overlay numbers).
+
+- Quality scaling: Low 720p/30 (GT440, Jose PC only), Standard 1080p/60, High 1440p-4K/120 shadows+particles+textures up. Auto-detect by VRAM, F8 cycles. Art pass targets High look; Low = same game, cost down.

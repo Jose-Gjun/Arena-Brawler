@@ -97,6 +97,8 @@ namespace ArenaBrawler.UI
             QualitySettings.shadowDistance = 0f;
             QualitySettings.shadows = ShadowQuality.Disable;
             ShadowsOn = false;
+            QualitySettings.globalTextureMipmapLimit = 1;
+            QualitySettings.antiAliasing = 0;
             BurstPool.ParticleCap = 60;
             Application.targetFrameRate = 30;
         }
@@ -108,8 +110,44 @@ namespace ArenaBrawler.UI
             QualitySettings.shadowDistance = 35f;
             QualitySettings.shadows = ShadowQuality.All;
             ShadowsOn = true;
+            QualitySettings.globalTextureMipmapLimit = 0;
+            QualitySettings.antiAliasing = 2;
             BurstPool.ParticleCap = 220;
             Application.targetFrameRate = 60;
+        }
+
+        // High: art-pass target look. Low only turns cost down, same game.
+        public static void ApplyHigh()
+        {
+            int w = Mathf.Min(Screen.currentResolution.width, 3840);
+            int h = Mathf.Min(Screen.currentResolution.height, 2160);
+            if (w < 2560) { w = 2560; h = 1440; }
+            PresetName = "High " + w + "x" + h;
+            Screen.SetResolution(w, h, FullScreenMode.Windowed);
+            QualitySettings.shadowDistance = 60f;
+            QualitySettings.shadows = ShadowQuality.All;
+            QualitySettings.shadowResolution = ShadowResolution.High;
+            QualitySettings.globalTextureMipmapLimit = 0;
+            QualitySettings.antiAliasing = 4;
+            ShadowsOn = true;
+            BurstPool.ParticleCap = 600;
+            Application.targetFrameRate = 120;
+        }
+
+        public static void CyclePreset()
+        {
+            if (PresetName.StartsWith("Low")) ApplyStandard();
+            else if (PresetName.StartsWith("Standard")) ApplyHigh();
+            else ApplyLow();
+        }
+
+        // Sensible default: GT440-class (low VRAM) -> Low, strong GPU -> High.
+        public static void AutoDetect()
+        {
+            int vram = SystemInfo.graphicsMemorySize; // MB
+            if (vram > 0 && vram < 2048) ApplyLow();
+            else if (vram >= 6144) ApplyHigh();
+            else ApplyStandard();
         }
 
         public static void ToggleShadows()

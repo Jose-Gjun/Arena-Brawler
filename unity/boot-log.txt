@@ -1,0 +1,13 @@
+Arena Brawler v0.1.2 boot log
+[0.10s] BootGuard awake. Unity 6000.7.1f1
+[0.11s] GPU: Null Device / Null / NULL 1.0 [1.0]
+[0.11s] Screen: 640x480 fullscreen=True
+[0.11s] Quality auto: Low 720p VRAM=128MB (F8 cycles Low/Standard/High)
+[0.11s] Boot camera up (blue). Waiting for Bootstrap...
+[0.23s] Bootstrap Start
+[2.20s] BuildArena();
+[2.55s] BuildCameraAndLight();
+[2.72s] Bootstrap done. Camera=True
+[2.72s] READY - game running
+[10.65s] Error: RenderTexture.Create failed
+[10.66s] Error: RenderTexture.Create failed
