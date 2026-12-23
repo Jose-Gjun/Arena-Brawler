@@ -36,3 +36,17 @@ Not included on purpose: floors, shop, blessings, hub, leaderboard, controller, 
 - Root cause: URP shaders only referenced via Shader.Find, stripped from player build; editor playmode proxy could not catch it.
 - Real Resources material assets (ArenaLit/ArenaUnlit/ArenaParticles), shaders added to Always Included, ShaderLib null-guards with boot-log fallback.
 - Windows build succeeded 0 errors; materials verified in resources.assets; playmode proxy READY zero game exceptions. Exe not run on Windows (Linux VM).
+
+## v0.2.0 art pass — 2026-12-23
+- KayKit CC0 (Adventurers Knight, Skeletons Warrior/Mage, Dungeon props) via
+  official KayKit-Game-Assets GitHub 1.0 repos; see CREDITS.md.
+- Chunky rigged+animated fighters (76-95 clips), code movement, root motion off;
+  Idle/Run/Attack/Attack2/Block/Dodge/Hit/Death via FighterAnim.
+- Circular rim arena, gold trim, center emblem, 3 cover blocks, pillars/torches/
+  banners outside ring, gold chest pickup, dark desaturated floor, fog void.
+- Reserved hues: cyan player, red enemy rings/telegraphs, gold pickups, purple Vesper.
+- Camera FOV 38, pitch ~52deg. Bloom+grade Volume on Standard/High, off on Low
+  (fake halos). Gameplay/gates/BootGuard/DX11 unchanged.
+- Build succeeded 0 errors size=116820886; models+materials verified in
+  resources.assets; editor playmode READY, all models spawned, zero exceptions.
+- Screenshot FAILED on VM (Null GfxDevice, flat gray) - visual proof = Jose run.

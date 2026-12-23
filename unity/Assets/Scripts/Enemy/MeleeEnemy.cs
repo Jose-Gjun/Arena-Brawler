@@ -60,7 +60,7 @@ namespace ArenaBrawler.Enemy
                         transform.position += toPlayer.normalized * MoveSpeed * dt;
                     else
                     {
-                        _state = State.Windup;
+                        _state = State.Windup; { var fa = GetComponent<ArenaBrawler.Core.FighterAnim>(); if (fa != null) fa.Play("Attack", WindupSeconds + 0.3f); }
                         _stateT = WindupSeconds;
                         _strikeDir = toPlayer.normalized;
                         _telegraph.transform.position = transform.position + Vector3.up * 0.06f;

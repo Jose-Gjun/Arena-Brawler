@@ -89,7 +89,7 @@ namespace ArenaBrawler.Player
             if (_dashBuf.Peek(now) && _dashCd <= 0f && _dashT <= 0f)
             {
                 _dashBuf.Consume(now);
-                _dashT = DashTime;
+                _dashT = DashTime; { var fa = GetComponent<FighterAnim>(); if (fa != null) fa.Play("Dodge", DashTime + 0.1f); }
                 _dashCd = DashCooldown;
                 _swingT = -1f;              // dash-cancel recovery
                 _cleaveWindupT = -1f;
@@ -113,7 +113,7 @@ namespace ArenaBrawler.Player
             if (_parryBuf.Peek(now) && _parryCd <= 0f && _swingT < 0f)
             {
                 _parryBuf.Consume(now);
-                _parryT = ParryWindow;
+                _parryT = ParryWindow; { var fa = GetComponent<FighterAnim>(); if (fa != null) fa.Play("Block", ParryWindow); }
                 _parryCd = ParryCooldown;
                 SynthAudio.Play("parryReady");
             }
@@ -215,6 +215,7 @@ namespace ArenaBrawler.Player
 
         private void StartSwing()
         {
+            var fa = GetComponent<FighterAnim>(); if (fa != null) fa.Play(_comboIndex == 1 ? "Attack2" : "Attack", 0.4f);
             _swingT = 0f;
             _swingHitDone = false;
             FaceAim();

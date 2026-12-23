@@ -89,10 +89,11 @@ namespace ArenaBrawler.UI
     {
         public static string PresetName = "Standard";
         public static bool ShadowsOn = true;
+        public static UnityEngine.Rendering.Volume PostVolume;
 
         public static void ApplyLow()
         {
-            PresetName = "Low 720p";
+            PresetName = "Low 720p"; if (PostVolume != null) PostVolume.weight = 0f;
             Screen.SetResolution(1280, 720, FullScreenMode.Windowed);
             QualitySettings.shadowDistance = 0f;
             QualitySettings.shadows = ShadowQuality.Disable;
@@ -105,7 +106,7 @@ namespace ArenaBrawler.UI
 
         public static void ApplyStandard()
         {
-            PresetName = "Standard 1080p";
+            PresetName = "Standard 1080p"; if (PostVolume != null) PostVolume.weight = 0.6f;
             Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
             QualitySettings.shadowDistance = 35f;
             QualitySettings.shadows = ShadowQuality.All;
@@ -122,7 +123,7 @@ namespace ArenaBrawler.UI
             int w = Mathf.Min(Screen.currentResolution.width, 3840);
             int h = Mathf.Min(Screen.currentResolution.height, 2160);
             if (w < 2560) { w = 2560; h = 1440; }
-            PresetName = "High " + w + "x" + h;
+            PresetName = "High " + w + "x" + h; if (PostVolume != null) PostVolume.weight = 1f;
             Screen.SetResolution(w, h, FullScreenMode.Windowed);
             QualitySettings.shadowDistance = 60f;
             QualitySettings.shadows = ShadowQuality.All;

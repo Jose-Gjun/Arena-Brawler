@@ -89,3 +89,5 @@ Each gate: evidence or honest UNTESTED. Flint scores pass/fail + single next fix
   (F8 Low 720p, F12 screenshot PPM, overlay numbers).
 
 - Quality scaling: Low 720p/30 (GT440, Jose PC only), Standard 1080p/60, High 1440p-4K/120 shadows+particles+textures up. Auto-detect by VRAM, F8 cycles. Art pass targets High look; Low = same game, cost down.
+- 2026-12-23 v0.2.0 art pass: KayKit CC0 models/animations in, build 0 errors,
+  playmode READY proxy, screenshot UNTESTED (Null GfxDevice on VM).

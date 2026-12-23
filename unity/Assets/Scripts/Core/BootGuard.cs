@@ -45,7 +45,7 @@ namespace ArenaBrawler.Core
         {
             _start = Time.realtimeSinceStartup;
             Application.logMessageReceived += OnLog;
-            try { if (_logPath == null) { string d = Path.GetDirectoryName(Application.dataPath); _logPath = Path.Combine(d ?? Application.persistentDataPath, "boot-log.txt"); } File.WriteAllText(_logPath, "Arena Brawler v0.1.2 boot log\n"); } catch { }
+            try { if (_logPath == null) { string d = Path.GetDirectoryName(Application.dataPath); _logPath = Path.Combine(d ?? Application.persistentDataPath, "boot-log.txt"); } File.WriteAllText(_logPath, "Arena Brawler v0.2.0 boot log\n"); } catch { }
             Log("BootGuard awake. Unity " + Application.unityVersion);
             Log("GPU: " + SystemInfo.graphicsDeviceName + " / " + SystemInfo.graphicsDeviceType + " / " + SystemInfo.graphicsDeviceVersion);
             Log("Screen: " + Screen.width + "x" + Screen.height + " fullscreen=" + Screen.fullScreen);
@@ -74,7 +74,7 @@ namespace ArenaBrawler.Core
             GUI.Box(new Rect(8, 8, 760, 300), GUIContent.none);
             GUI.color = Color.white;
             var style = new GUIStyle(GUI.skin.label) { fontSize = 16, fontStyle = FontStyle.Bold };
-            GUI.Label(new Rect(16, 12, 740, 28), _ready ? "ARENA BRAWLER v0.1.2" : "ARENA BRAWLER v0.1.2 - LOADING (if stuck, send boot-log.txt)", style);
+            GUI.Label(new Rect(16, 12, 740, 28), _ready ? "ARENA BRAWLER v0.2.0" : "ARENA BRAWLER v0.2.0 - LOADING (if stuck, send boot-log.txt)", style);
             var small = new GUIStyle(GUI.skin.label) { fontSize = 13 };
             GUI.Label(new Rect(16, 44, 740, 260), _lines, small);
         }

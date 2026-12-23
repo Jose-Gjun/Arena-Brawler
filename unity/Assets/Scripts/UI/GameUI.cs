@@ -66,7 +66,7 @@ namespace ArenaBrawler.UI
                 GUI.color = Color.white;
                 GUI.Label(new Rect(0, h * 0.40f, w, 60), "ARENA BRAWLER", _big);
                 GUI.Label(new Rect(0, h * 0.40f + 64, w, 34),
-                    "Unity slice v0.1.2 - " + GameState.LoadingStep, _mid);
+                    "Unity slice v0.2.0 - " + GameState.LoadingStep, _mid);
                 return;
             }
 
